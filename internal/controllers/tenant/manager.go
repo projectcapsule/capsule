@@ -97,6 +97,9 @@ func (r *Manager) SetupWithManager(mgr ctrl.Manager, ctrlConfig utils.Controller
 			)),
 		).
 		Owns(&rbacv1.RoleBinding{}, builder.WithPredicates(predicates.TenantManagedResourceChangedPredicate{})).
+		// Recreates a lost Namespace quota ledger, and settles the
+		// reservations admission adds to it.
+		Owns(&capsulev1beta2.QuantityLedger{}, builder.WithPredicates(predicates.QuantityLedgerWorkChangedPredicate{})).
 		Watches(
 			&capsulev1beta2.CapsuleConfiguration{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueAllTenants),
@@ -354,6 +357,10 @@ func (r *Manager) reconcile(ctx context.Context, log logr.Logger, instance *caps
 
 	if err = r.runPhase(log, "namespaces", func() error { return r.reconcileNamespaces(ctx, log, instance) }); err != nil {
 		errs = append(errs, fmt.Errorf("namespace(s) had reconciliation errors: %w", err))
+	}
+
+	if err = r.runPhase(log, "namespace_quota_ledger", func() error { return r.syncNamespaceQuotaLedger(ctx, instance) }); err != nil {
+		errs = append(errs, fmt.Errorf("cannot sync namespace quota ledger: %w", err))
 	}
 
 	// Namespace workers have already provisioned their own bindings. Clean up
