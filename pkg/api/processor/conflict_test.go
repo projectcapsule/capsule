@@ -367,11 +367,15 @@ func TestApplyConflictTimestampIsScopedToTargetUID(t *testing.T) {
 
 func TestApplyRetriesCreateRace(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		labels  map[string]string
-		wantErr string
+		name       string
+		labels     map[string]string
+		racerData  map[string]any
+		otherAnnot bool
+		wantErr    string
 	}{
 		{name: "racing Capsule-created target is updated", labels: map[string]string{meta.CreatedByCapsuleLabel: meta.ValueControllerReplications}},
+		{name: "racer field dropped by desired spec is removed", labels: map[string]string{meta.CreatedByCapsuleLabel: meta.ValueControllerReplications}, racerData: map[string]any{"key": "stale", "dropped": "x"}},
+		{name: "non-Capsule field survives", labels: map[string]string{meta.CreatedByCapsuleLabel: meta.ValueControllerReplications}, otherAnnot: true},
 		{name: "racing foreign target is still rejected", wantErr: "cannot be adopted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -388,12 +392,22 @@ func TestApplyRetriesCreateRace(t *testing.T) {
 					racer := policyConfigMap(obj.GetNamespace(), obj.GetName())
 					racer.SetLabels(tc.labels)
 					racer.Object["data"] = map[string]any{"key": "stale"}
+					if tc.racerData != nil {
+						racer.Object["data"] = tc.racerData
+					}
 					var racerOpts []client.CreateOption
 					if tc.labels != nil {
 						racerOpts = opts // A racing reconcile writes with our field owner.
 					}
 					if err := c.Create(ctx, racer, racerOpts...); err != nil {
 						return err
+					}
+					if tc.otherAnnot {
+						// A different, non-Capsule field manager annotates the target.
+						patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"other/note":"kept"}}}`))
+						if err := c.Patch(ctx, racer, patch, client.FieldOwner("kubectl-edit")); err != nil {
+							return err
+						}
 					}
 
 					return c.Create(ctx, obj, opts...)
@@ -417,6 +431,9 @@ func TestApplyRetriesCreateRace(t *testing.T) {
 			require.Equal(t, actual.GetUID(), result.UID)
 			require.Equal(t, map[string]any{"key": "value"}, actual.Object["data"])
 			require.Equal(t, meta.ValueControllerReplications, actual.GetLabels()[meta.CreatedByCapsuleLabel])
+			if tc.otherAnnot {
+				require.Equal(t, "kept", actual.GetAnnotations()["other/note"])
+			}
 		})
 	}
 }

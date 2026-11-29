@@ -288,27 +288,55 @@ func exerciseReplicationCreateRace(namespace string) {
 	conditions, err := cache.NewCELCache()
 	Expect(err).NotTo(HaveOccurred())
 	p := processor.Processor{GatherClient: base, Mapper: base.RESTMapper(), Conditions: conditions}
-	for _, foreign := range []bool{false, true} {
-		By(fmt.Sprintf("racing a target create (foreign=%t)", foreign))
+	capsuleLabels := map[string]string{meta.CreatedByCapsuleLabel: meta.ValueControllerReplications}
+	for _, tc := range []struct {
+		name string
+		// racer: labels and data written by the racing create; owner "" means our
+		// field owner, "other" a different GTR owner, "none" no field owner.
+		labels     map[string]string
+		data       map[string]string
+		racerOwner string
+		annotate   bool
+		wantErr    string
+		wantConfl  bool
+		wantData   map[string]string
+	}{
+		{name: "same owner, racer field dropped by desired", labels: capsuleLabels, data: map[string]string{"key": "stale", "dropped": "x"}, wantData: map[string]string{"key": "desired"}},
+		{name: "different GTR owner, Force=false conflicts and keeps racer values", labels: capsuleLabels, data: map[string]string{"key": "stale"}, racerOwner: "other", wantConfl: true, wantData: map[string]string{"key": "stale"}},
+		{name: "non-Capsule annotation survives", labels: capsuleLabels, data: map[string]string{"key": "stale"}, annotate: true, wantData: map[string]string{"key": "desired"}},
+		{name: "foreign unlabelled target is rejected untouched", data: map[string]string{"key": "stale"}, racerOwner: "none", wantErr: "cannot be adopted", wantData: map[string]string{"key": "stale"}},
+	} {
+		By("racing a target create: " + tc.name)
 		name := "create-race-" + rand.String(6)
 		desired := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": name, "namespace": namespace},
 			"data": map[string]any{"key": "desired"},
 		}}
 		owner := meta.ResourceFieldOwner("e2e-" + name)
-		creates := 0
+		creates, applies := 0, 0
 		racing := interceptor.NewClient(base, interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if patch.Type() == types.ApplyPatchType {
+					applies++
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				creates++
 				if creates == 1 {
-					racer := &corev1.ConfigMap{Name: name, Namespace: namespace, Data: map[string]string{"key": "stale"}}
+					racer := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: tc.labels}, Data: tc.data}
 					var racerOpts []client.CreateOption
-					if !foreign {
-						// A racing reconcile writes with the same label and field owner.
-						racer.Labels = map[string]string{meta.CreatedByCapsuleLabel: meta.ValueControllerReplications}
-						racerOpts = opts
+					switch tc.racerOwner {
+					case "":
+						racerOpts = opts // A racing reconcile writes with our field owner.
+					case "other":
+						racerOpts = []client.CreateOption{client.FieldOwner(meta.ResourceFieldOwner("e2e-other-" + name))}
 					}
 					Expect(c.Create(ctx, racer, racerOpts...)).To(Succeed())
+					if tc.annotate {
+						patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"other/note":"kept"}}}`))
+						Expect(c.Patch(ctx, racer, patch, client.FieldOwner("kubectl-edit"))).To(Succeed())
+					}
 				}
 				err := c.Create(ctx, obj, opts...)
 				if creates == 1 {
@@ -321,14 +349,34 @@ func exerciseReplicationCreateRace(namespace string) {
 		Expect(creates).To(Equal(1), "the retry must take the update path, not create again")
 		actual := &corev1.ConfigMap{}
 		Expect(base.Get(ctx, client.ObjectKeyFromObject(desired), actual)).To(Succeed())
-		if foreign {
-			Expect(err).To(MatchError(ContainSubstring("cannot be adopted")))
-			Expect(actual.Data).To(Equal(map[string]string{"key": "stale"}))
-		} else {
+		for _, mf := range actual.ManagedFields {
+			fields := ""
+			if mf.FieldsV1 != nil {
+				fields = string(mf.FieldsV1.Raw)
+			}
+			line := fmt.Sprintf("[%s] managedFields manager=%s op=%s fields=%s", tc.name, mf.Manager, mf.Operation, fields)
+			GinkgoWriter.Println(line)
+			AddReportEntry("managedFields: "+tc.name, line)
+		}
+		switch {
+		case tc.wantErr != "":
+			Expect(err).To(MatchError(ContainSubstring(tc.wantErr)))
+			Expect(actual.Labels).NotTo(HaveKey(meta.CreatedByCapsuleLabel))
+			Expect(applies).To(BeZero(), "a rejected adoption must not reach apply")
+		case tc.wantConfl:
+			Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected a field-manager conflict: %v", err)
+			Expect(apierrors.HasStatusCause(err, metav1.CauseTypeFieldManagerConflict)).To(BeTrue(), "expected cause FieldManagerConflict: %v", err)
+			Expect(applies).To(Equal(1), "a field-manager conflict must not be retried")
+		default:
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Created).To(BeTrue())
 			Expect(result.UID).To(Equal(actual.UID))
-			Expect(actual.Data).To(Equal(map[string]string{"key": "desired"}))
+			Expect(applies).To(Equal(1), "convergence takes exactly one apply")
+			Expect(actual.Labels).To(HaveKeyWithValue(meta.CreatedByCapsuleLabel, meta.ValueControllerReplications))
+		}
+		Expect(actual.Data).To(Equal(tc.wantData))
+		if tc.annotate {
+			Expect(actual.Annotations).To(HaveKeyWithValue("other/note", "kept"))
 		}
 		Expect(base.Delete(ctx, actual)).To(Succeed())
 	}
