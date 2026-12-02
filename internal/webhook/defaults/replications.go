@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"gomodules.xyz/jsonpatch/v2"
+	"gomodules.xyz/jsonpatch/v3"
 	"k8s.io/apiserver/pkg/cel/environment"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 

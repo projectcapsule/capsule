@@ -4,7 +4,7 @@
 package admission
 
 import (
-	"gomodules.xyz/jsonpatch/v2"
+	"gomodules.xyz/jsonpatch/v3"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 

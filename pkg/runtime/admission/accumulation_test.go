@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	capsuleadmission "github.com/projectcapsule/capsule/pkg/runtime/admission"
-	jsonpatch "gomodules.xyz/jsonpatch/v2"
+	jsonpatch "gomodules.xyz/jsonpatch/v3"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
