@@ -397,7 +397,7 @@ func (p *Processor) applyAccumulatorObject(
 		or.Status = metav1.ConditionTrue
 		or.Message = ""
 
-		log.V(4).Info("successfully applied item", "item", obj.Origin.Origin, "version", result.LastApply)
+		log.V(4).Info("successfully applied item", "item", obj.Origin.Origin, "version", or.LastApply)
 	}
 
 	processed.UpdateItem(*or)
