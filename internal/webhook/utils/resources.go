@@ -32,7 +32,7 @@ func GetPriorityClassByName(ctx context.Context, c client.Reader, name string) (
 	return class, nil
 }
 
-// Get StorageClass by name (Does not return error if not found).
+// Get StorageClass by name. It returns a nil class and a NotFound error when the class does not exist.
 func GetStorageClassByName(ctx context.Context, c client.Reader, name string) (*storagev1.StorageClass, error) {
 	class := &storagev1.StorageClass{}
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, class); err != nil {
@@ -123,7 +123,10 @@ func IsDefaultIngressClass(class client.Object) bool {
 }
 
 // IsDefaultStorageClass checks if the given StorageClass is cluster default.
-func IsDefaultStorageClass(class client.Object) bool {
+// A nil class, such as one that does not exist, is not the default. The
+// parameter is a concrete pointer: a nil *StorageClass stored in a
+// client.Object interface is not nil, and would dereference nil.
+func IsDefaultStorageClass(class *storagev1.StorageClass) bool {
 	annotation := "storageclass.kubernetes.io/is-default-class"
 
 	if class != nil {
