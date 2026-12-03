@@ -92,9 +92,10 @@ jobs:
         # containerd 2.0.5, which crashes on a failed pod sandbox and then cannot
         # restart (fixed in 2.0.6), wedging the whole worker node mid-suite.
         k8s-version:
-          - 'v1.33.12'
-          - 'v1.34.8'
-          - 'v1.35.5'
+          - 'v1.34.11'
+          - 'v1.35.8'
+          - 'v1.36.4'
+          - 'v1.37.0'
         phase: ['parallel', 'config']
     runs-on:
       labels: ubuntu-latest-8-cores

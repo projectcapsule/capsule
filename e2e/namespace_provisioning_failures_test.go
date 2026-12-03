@@ -88,7 +88,9 @@ var _ = Describe("namespace provisioning failures", Label("namespace-rbac-priori
 			g.Expect(ready).NotTo(BeNil())
 			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(ready.Reason).To(Equal(meta.PermissionsFailedReason))
-			g.Expect(ready.Message).To(ContainSubstring("cannot change roleRef"))
+			// Kubernetes <= 1.36 reports "cannot change roleRef", 1.37+ "roleRef: Invalid value: ...: field is immutable".
+			g.Expect(ready.Message).To(ContainSubstring("roleRef"))
+			g.Expect(ready.Message).To(ContainSubstring("role: view"))
 			policies, limits, quotas := &networkingv1.NetworkPolicyList{}, &corev1.LimitRangeList{}, &corev1.ResourceQuotaList{}
 			for _, list := range []client.ObjectList{policies, limits, quotas} {
 				g.Expect(k8sClient.List(ctx, list, client.InNamespace(broken.Name))).To(Succeed())
