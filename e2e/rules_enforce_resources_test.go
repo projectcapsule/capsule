@@ -517,10 +517,21 @@ var _ = Describe("enforcing workload resource namespace rules", Label("tenant", 
 				expected string,
 			) {
 				limit, found := resources.Limits[corev1.ResourceMemory]
-				Expect(found).To(Equal(targeted[target]), "target %q in case %q", target, targetCase.name)
-				if found {
+				if targeted[target] {
+					Expect(found).To(BeTrue(), "target %q in case %q", target, targetCase.name)
 					Expect(limit.Cmp(resource.MustParse(expected))).To(Equal(0), "target %q in case %q", target, targetCase.name)
+
+					return
 				}
+				// Since Kubernetes 1.37 the API server defaults pod-level limits when every
+				// container declares one, so an untargeted pod may still carry a limit.
+				// It must never be the value Capsule derives from the Ratio rule.
+				if target == rules.ValidatePod && found {
+					Expect(limit.Cmp(resource.MustParse(expected))).NotTo(Equal(0), "target %q in case %q", target, targetCase.name)
+
+					return
+				}
+				Expect(found).To(BeFalse(), "target %q in case %q", target, targetCase.name)
 			}
 
 			assertLimit(rules.ValidateContainers, created.Spec.Containers[0].Resources, "300Mi")

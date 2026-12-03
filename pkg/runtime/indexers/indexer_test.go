@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/tools/record"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +21,7 @@ import (
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/conversion"
 
@@ -128,17 +128,17 @@ func (f *fakeManager) GetFieldIndexer() client.FieldIndexer { return f.indexer }
 func (f *fakeManager) GetEventRecorderFor(string) record.EventRecorder {
 	return nil
 }
-func (f *fakeManager) GetEventRecorder(string) events.EventRecorder { return nil }
-func (f *fakeManager) GetHTTPClient() *http.Client                  { return nil }
-func (f *fakeManager) GetConfig() *rest.Config                      { return nil }
-func (f *fakeManager) GetCache() ctrlcache.Cache                    { return nil }
-func (f *fakeManager) GetScheme() *runtime.Scheme                   { return nil }
-func (f *fakeManager) GetClient() client.Client                     { return nil }
-func (f *fakeManager) GetRESTMapper() meta.RESTMapper               { return nil }
-func (f *fakeManager) GetAPIReader() client.Reader                  { return nil }
-func (f *fakeManager) Start(context.Context) error                  { return nil }
-func (f *fakeManager) Add(manager.Runnable) error                   { return nil }
-func (f *fakeManager) Elected() <-chan struct{}                     { return nil }
+func (f *fakeManager) GetEventRecorder(string) recorder.EventRecorder { return nil }
+func (f *fakeManager) GetHTTPClient() *http.Client                    { return nil }
+func (f *fakeManager) GetConfig() *rest.Config                        { return nil }
+func (f *fakeManager) GetCache() ctrlcache.Cache                      { return nil }
+func (f *fakeManager) GetScheme() *runtime.Scheme                     { return nil }
+func (f *fakeManager) GetClient() client.Client                       { return nil }
+func (f *fakeManager) GetRESTMapper() meta.RESTMapper                 { return nil }
+func (f *fakeManager) GetAPIReader() client.Reader                    { return nil }
+func (f *fakeManager) Start(context.Context) error                    { return nil }
+func (f *fakeManager) Add(manager.Runnable) error                     { return nil }
+func (f *fakeManager) Elected() <-chan struct{}                       { return nil }
 func (f *fakeManager) AddMetricsServerExtraHandler(string, http.Handler) error {
 	return nil
 }

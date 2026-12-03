@@ -26,7 +26,7 @@ KUBERNETES_SUPPORTED_VERSION ?= "v1.36.1"
 ## Openshift Version Support: MicroShift (OKD) release from https://github.com/microshift-io/microshift/releases
 MICROSHIFT_VERSION ?= 4.22
 MICROSHIFT_TAG_4.21 := 4.21.0_g29f429c21_4.21.0_okd_scos.ec.15
-MICROSHIFT_TAG_4.22 := 4.22.0_202610071017_g0a516b4eb_4.22.0_okd_scos.ec.16
+MICROSHIFT_TAG_4.22 := 4.22.0_202612010625_ge84984c70_4.22.0_okd_scos.ec.16
 MICROSHIFT_TAG_5.0 := 5.0.0_202610291612.p0_g0f0de241c_5.0.0_okd_scos.7
 MICROSHIFT_TAG ?= $(MICROSHIFT_TAG_$(MICROSHIFT_VERSION))
 MICROSHIFT_INSTALLER_TAG ?= $(MICROSHIFT_TAG_4.22)
@@ -170,13 +170,13 @@ dev-install-snapshot-crds:
 		-f https://raw.githubusercontent.com/$(SNAPSHOTTER_LOOKUP)/$(SNAPSHOTTER_VERSION)/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml
 
 GRAFANA         := none
-GRAFANA_VERSION := v5.23.0
+GRAFANA_VERSION := v5.26.0
 GRAFANA_LOOKUP  := grafana/grafana-operator
 dev-install-grafana-operator-crds:
 	@$(KUBECTL) apply --force-conflicts --server-side=true -f https://github.com/grafana/grafana-operator/releases/download/$(GRAFANA_VERSION)/crds.yaml
 
 PROMETHEUS         := none
-PROMETHEUS_VERSION := v0.92.1
+PROMETHEUS_VERSION := v0.95.2
 PROMETHEUS_LOOKUP  := prometheus-operator/prometheus-operator
 dev-install-prometheus-crds:
 	@$(KUBECTL) apply --force-conflicts --server-side=true -f https://github.com/prometheus-operator/prometheus-operator/releases/download/$(PROMETHEUS_VERSION)/bundle.yaml
@@ -761,7 +761,7 @@ helm-doc:
 # -- Tools
 ####################
 CONTROLLER_GEN         := $(LOCALBIN)/controller-gen
-CONTROLLER_GEN_VERSION ?= v0.21.0
+CONTROLLER_GEN_VERSION ?= v0.23.0
 CONTROLLER_GEN_LOOKUP  := kubernetes-sigs/controller-tools
 controller-gen:
 	@test -s $(CONTROLLER_GEN) && $(CONTROLLER_GEN) --version | grep -q $(CONTROLLER_GEN_VERSION) || \
@@ -772,14 +772,14 @@ ginkgo:
 	$(call go-install-tool,$(GINKGO),github.com/onsi/ginkgo/v2/ginkgo)
 
 CT         := $(LOCALBIN)/ct
-CT_VERSION := v3.14.0
+CT_VERSION := v3.15.0
 CT_LOOKUP  := helm/chart-testing
 ct:
 	@test -s $(CT) && $(CT) version | grep -q $(CT_VERSION) || \
 	$(call go-install-tool,$(CT),github.com/$(CT_LOOKUP)/v3/ct@$(CT_VERSION))
 
 KIND         := $(LOCALBIN)/kind
-KIND_VERSION := v0.32.0
+KIND_VERSION := v0.33.0
 KIND_LOOKUP  := kubernetes-sigs/kind
 # `kind version` prints "kind v0.32.0 ..."; a binary of another version is
 # replaced, since go-install-tool skips existing files.
@@ -795,14 +795,14 @@ ko:
 	$(call go-install-tool,$(KO),github.com/$(KO_LOOKUP)@$(KO_VERSION))
 
 NWA           := $(LOCALBIN)/nwa
-NWA_VERSION   := v0.8.0
+NWA_VERSION   := v0.8.1
 NWA_LOOKUP    := B1NARY-GR0UP/nwa
 nwa:
 	@test -s $(NWA) && $(NWA) -h | grep -q $(NWA_VERSION) || \
 	$(call go-install-tool,$(NWA),github.com/$(NWA_LOOKUP)@$(NWA_VERSION))
 
 GOLANGCI_LINT          := $(LOCALBIN)/golangci-lint
-GOLANGCI_LINT_VERSION  := v2.13.2
+GOLANGCI_LINT_VERSION  := v2.15.0
 GOLANGCI_LINT_LOOKUP   := golangci/golangci-lint
 golangci-lint: ## Download golangci-lint locally if necessary.
 	@test -s $(GOLANGCI_LINT) && $(GOLANGCI_LINT) -h | grep -q $(GOLANGCI_LINT_VERSION) || \
@@ -824,14 +824,14 @@ mockgen:
 	$(call go-install-tool,$(MOCKGEN),$(MOCKGEN_LOOKUP)@$(MOCKGEN_VERSION))
 
 GORELEASER          := $(LOCALBIN)/goreleaser
-GORELEASER_VERSION  := 2.18.0
+GORELEASER_VERSION  := 2.20.2
 GORELEASER_LOOKUP   := goreleaser/goreleaser
 goreleaser: ## Download goreleaser locally if necessary.
 		test -s $(GORELEASER) && $(GORELEASER) --version | grep -q $(GORELEASER_VERSION) ||  \
 	$(call go-install-tool,$(GORELEASER),github.com/$(GORELEASER_LOOKUP)/v2@v$(GORELEASER_VERSION))
 
 SYFT          := $(LOCALBIN)/syft
-SYFT_VERSION  := 1.52.0
+SYFT_VERSION  := 1.57.2
 SYFT_LOOKUP   := anchore/syft
 syft: ## Download syft locally if necessary.
 		test -s $(SYFT) && $(SYFT) --version | grep -q $(SYFT_VERSION) ||  \
