@@ -24,7 +24,7 @@ type WorkloadClassEnforcement struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
-	Priority []WorkloadClassMatch `json:"priority,omitempty"`
+	Priority []ClassMatch `json:"priority,omitempty"`
 
 	// Runtime matches spec.runtimeClassName of selected Pods and Pod templates
 	// by name, or by the labels of the RuntimeClass. Entries, and the criteria
@@ -45,12 +45,8 @@ type WorkloadClassEnforcement struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
-	Runtime []WorkloadClassMatch `json:"runtime,omitempty"`
+	Runtime []ClassMatch `json:"runtime,omitempty"`
 }
-
-// WorkloadClassMatch reuses the shared class name and label matching semantics.
-// +kubebuilder:object:generate=false
-type WorkloadClassMatch = StorageClassMatch
 
 // HasPolicies reports whether any class matcher is configured.
 func (c WorkloadClassEnforcement) HasPolicies() bool {

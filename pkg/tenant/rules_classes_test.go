@@ -24,11 +24,11 @@ func TestWorkloadClassNamespaceProfiles(t *testing.T) {
 
 	for _, class := range []struct {
 		name     string
-		matches  func(*rules.WorkloadClassEnforcement) *[]rules.WorkloadClassMatch
+		matches  func(*rules.WorkloadClassEnforcement) *[]rules.ClassMatch
 		assigned func(*rules.WorkloadClassMutation) *string
 	}{
-		{name: "priority", matches: func(c *rules.WorkloadClassEnforcement) *[]rules.WorkloadClassMatch { return &c.Priority }, assigned: func(c *rules.WorkloadClassMutation) *string { return &c.Priority }},
-		{name: "runtime", matches: func(c *rules.WorkloadClassEnforcement) *[]rules.WorkloadClassMatch { return &c.Runtime }, assigned: func(c *rules.WorkloadClassMutation) *string { return &c.Runtime }},
+		{name: "priority", matches: func(c *rules.WorkloadClassEnforcement) *[]rules.ClassMatch { return &c.Priority }, assigned: func(c *rules.WorkloadClassMutation) *string { return &c.Priority }},
+		{name: "runtime", matches: func(c *rules.WorkloadClassEnforcement) *[]rules.ClassMatch { return &c.Runtime }, assigned: func(c *rules.WorkloadClassMutation) *string { return &c.Runtime }},
 	} {
 		t.Run(class.name, func(t *testing.T) {
 			defaulted := func(action rules.MutationAction, name string) []rules.NamespaceRuleMutation {
@@ -42,9 +42,8 @@ func TestWorkloadClassNamespaceProfiles(t *testing.T) {
 			}
 
 			enforce := &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow}
-			*class.matches(&enforce.Workloads.Classes) = []rules.WorkloadClassMatch{{
-				Exact:       []string{"{{ .tenant.metadata.name }}-production"},
-				MatchLabels: map[string]string{"namespace": "{{ .namespace.metadata.name }}"},
+			*class.matches(&enforce.Workloads.Classes) = []rules.ClassMatch{{
+				Exact: []string{"{{ .tenant.metadata.name }}-production"}, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"namespace": "{{ .namespace.metadata.name }}"}},
 			}}
 
 			tnt := &capsulev1beta2.Tenant{Name: "a", Spec: capsulev1beta2.TenantSpec{Rules: []*rules.NamespaceRuleBodyTenant{
@@ -76,10 +75,10 @@ func TestWorkloadClassNamespaceProfiles(t *testing.T) {
 
 						match := (*class.matches(&bodies[0].Enforce.Workloads.Classes))[0]
 						require.Equal(t, []string{tenantName + "-production"}, match.Exact)
-						require.Equal(t, ns.Name, match.MatchLabels["namespace"])
+						require.Equal(t, ns.Name, match.Selector.MatchLabels["namespace"])
 
 						// A rendered profile never aliases the Tenant or another namespace.
-						match.MatchLabels["namespace"] = "changed"
+						match.Selector.MatchLabels["namespace"] = "changed"
 						match.Exact[0] = "changed"
 					}
 

@@ -41,8 +41,14 @@ func (r *ingressClassReader) Get(ctx context.Context, key client.ObjectKey, obj 
 	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
-func ingressClassRule(action rules.ActionType, kind rules.IngressType, matches ...rules.IngressClassMatch) *rules.NamespaceRuleEnforceBody {
-	return &rules.NamespaceRuleEnforceBody{Action: action, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{kind}, Classes: matches}}
+func ingressClassRule(action rules.ActionType, kind rules.IngressType, matches ...rules.ClassMatch) *rules.NamespaceRuleEnforceBody {
+	classes := rules.IngressClassEnforcement{}
+	if kind == rules.IngressTypeIngress {
+		classes.Ingress = matches
+	} else if kind == rules.IngressTypeGateway {
+		classes.Gateway = matches
+	}
+	return &rules.NamespaceRuleEnforceBody{Action: action, Ingress: rules.NamespaceRuleEnforceIngressBody{Classes: classes}}
 }
 
 func ingressClassFixture(tb testing.TB, kind rules.IngressType, name string) (*unstructured.Unstructured, *ingressClassReader, *ingressRules) {
@@ -75,24 +81,24 @@ func TestIngressClassEnforcement(t *testing.T) {
 		for _, tc := range []struct {
 			name, class   string
 			action        rules.ActionType
-			matches       []rules.IngressClassMatch
+			matches       []rules.ClassMatch
 			blocked       bool
 			failure       string
 			reads, audits int
 		}{
-			{name: "exact", class: "edge", action: rules.ActionTypeAllow, matches: []rules.IngressClassMatch{{Exact: []string{"edge"}}}},
-			{name: "allow miss", class: "other", action: rules.ActionTypeAllow, matches: []rules.IngressClassMatch{{Exact: []string{"edge"}}}, blocked: true},
-			{name: "deny", class: "edge", action: rules.ActionTypeDeny, matches: []rules.IngressClassMatch{{Exact: []string{"edge"}}}, blocked: true},
-			{name: "expression", class: "edge", action: rules.ActionTypeAllow, matches: []rules.IngressClassMatch{{Expression: "^ed.*"}}},
-			{name: "selector", class: "edge", action: rules.ActionTypeAllow, matches: []rules.IngressClassMatch{{MatchLabels: map[string]string{"env": "customer"}}}, reads: 1},
-			{name: "entries OR", class: "edge", action: rules.ActionTypeAllow, matches: []rules.IngressClassMatch{{MatchLabels: map[string]string{"env": "other"}}, {Exact: []string{"edge"}}}},
-			{name: "criteria OR", class: "edge", action: rules.ActionTypeAllow, matches: []rules.IngressClassMatch{{Exact: []string{"edge"}, MatchLabels: map[string]string{"env": "other"}}}},
-			{name: "deny selector", class: "edge", action: rules.ActionTypeDeny, matches: []rules.IngressClassMatch{{MatchLabels: map[string]string{"env": "customer"}}}, reads: 1, blocked: true},
-			{name: "missing reference", class: "", action: rules.ActionTypeAllow, matches: []rules.IngressClassMatch{{Exact: []string{"edge"}}}, blocked: true},
-			{name: "audit missing reference", class: "", action: rules.ActionTypeAudit, matches: []rules.IngressClassMatch{{Exact: []string{"edge"}}}, audits: 1},
-			{name: "audit match", class: "edge", action: rules.ActionTypeAudit, matches: []rules.IngressClassMatch{{Exact: []string{"edge"}}}, audits: 1},
-			{name: "unknown selector class", class: "missing", action: rules.ActionTypeDeny, matches: []rules.IngressClassMatch{{MatchLabels: map[string]string{"env": "customer"}}}, reads: 1, failure: "cannot be resolved"},
-			{name: "audit unknown selector class", class: "missing", action: rules.ActionTypeAudit, matches: []rules.IngressClassMatch{{MatchLabels: map[string]string{"env": "customer"}}}, reads: 1},
+			{name: "exact", class: "edge", action: rules.ActionTypeAllow, matches: []rules.ClassMatch{{Exact: []string{"edge"}}}},
+			{name: "allow miss", class: "other", action: rules.ActionTypeAllow, matches: []rules.ClassMatch{{Exact: []string{"edge"}}}, blocked: true},
+			{name: "deny", class: "edge", action: rules.ActionTypeDeny, matches: []rules.ClassMatch{{Exact: []string{"edge"}}}, blocked: true},
+			{name: "expression", class: "edge", action: rules.ActionTypeAllow, matches: []rules.ClassMatch{{Expression: "^ed.*"}}},
+			{name: "selector", class: "edge", action: rules.ActionTypeAllow, matches: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}}}, reads: 1},
+			{name: "entries OR", class: "edge", action: rules.ActionTypeAllow, matches: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "other"}}}, {Exact: []string{"edge"}}}},
+			{name: "criteria OR", class: "edge", action: rules.ActionTypeAllow, matches: []rules.ClassMatch{{Exact: []string{"edge"}, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "other"}}}}},
+			{name: "deny selector", class: "edge", action: rules.ActionTypeDeny, matches: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}}}, reads: 1, blocked: true},
+			{name: "missing reference", class: "", action: rules.ActionTypeAllow, matches: []rules.ClassMatch{{Exact: []string{"edge"}}}, blocked: true},
+			{name: "audit missing reference", class: "", action: rules.ActionTypeAudit, matches: []rules.ClassMatch{{Exact: []string{"edge"}}}, audits: 1},
+			{name: "audit match", class: "edge", action: rules.ActionTypeAudit, matches: []rules.ClassMatch{{Exact: []string{"edge"}}}, audits: 1},
+			{name: "unknown selector class", class: "missing", action: rules.ActionTypeDeny, matches: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}}}, reads: 1, failure: "cannot be resolved"},
+			{name: "audit unknown selector class", class: "missing", action: rules.ActionTypeAudit, matches: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}}}, reads: 1},
 		} {
 			t.Run(string(kind)+"/"+tc.name, func(t *testing.T) {
 				obj, reader, h := ingressClassFixture(t, kind, tc.class)
@@ -116,7 +122,7 @@ func TestIngressClassEnforcement(t *testing.T) {
 
 func TestIngressClassRepresentationsOrderingAndFreshness(t *testing.T) {
 	obj, reader, h := ingressClassFixture(t, rules.IngressTypeIngress, "edge")
-	allow := ingressClassRule(rules.ActionTypeAllow, rules.IngressTypeIngress, rules.IngressClassMatch{Exact: []string{"edge"}})
+	allow := ingressClassRule(rules.ActionTypeAllow, rules.IngressTypeIngress, rules.ClassMatch{Exact: []string{"edge"}})
 	obj.SetAnnotations(map[string]string{meta.IngressClassAnnotation: "other"})
 	result, err := h.evaluateClasses(t.Context(), reader, obj, rules.IngressTypeIngress, []*rules.NamespaceRuleEnforceBody{allow})
 	require.NoError(t, err)
@@ -126,14 +132,14 @@ func TestIngressClassRepresentationsOrderingAndFreshness(t *testing.T) {
 	result, err = h.evaluateClasses(t.Context(), reader, obj, rules.IngressTypeIngress, []*rules.NamespaceRuleEnforceBody{allow})
 	require.NoError(t, err)
 	require.Nil(t, result.Blocking)
-	deny := ingressClassRule(rules.ActionTypeDeny, rules.IngressTypeIngress, rules.IngressClassMatch{Exact: []string{"edge"}})
+	deny := ingressClassRule(rules.ActionTypeDeny, rules.IngressTypeIngress, rules.ClassMatch{Exact: []string{"edge"}})
 	result, err = h.evaluateClasses(t.Context(), reader, obj, rules.IngressTypeIngress, []*rules.NamespaceRuleEnforceBody{deny, allow})
 	require.NoError(t, err)
 	require.Nil(t, result.Blocking, "last matching rule must win")
 	result, err = h.evaluateClasses(t.Context(), reader, obj, rules.IngressTypeIngress, []*rules.NamespaceRuleEnforceBody{allow, deny})
 	require.NoError(t, err)
 	require.NotNil(t, result.Blocking)
-	selector := ingressClassRule(rules.ActionTypeAllow, rules.IngressTypeIngress, rules.IngressClassMatch{MatchLabels: map[string]string{"env": "customer"}})
+	selector := ingressClassRule(rules.ActionTypeAllow, rules.IngressTypeIngress, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}})
 	reader.gets = 0
 	result, err = h.evaluateClasses(t.Context(), reader, obj, rules.IngressTypeIngress, []*rules.NamespaceRuleEnforceBody{selector, selector, selector})
 	require.NoError(t, err)
@@ -181,7 +187,7 @@ func TestIngressClassHandlerConditionsDryRunAndSkip(t *testing.T) {
 			compiler, err := cache.NewCELCache()
 			require.NoError(t, err)
 			h.compiler = compiler
-			body := ingressClassRule(rules.ActionTypeDeny, rules.IngressTypeIngress, rules.IngressClassMatch{Exact: []string{"edge"}})
+			body := ingressClassRule(rules.ActionTypeDeny, rules.IngressTypeIngress, rules.ClassMatch{Exact: []string{"edge"}})
 			if tc.condition != "" {
 				body.Conditions = []rules.AdmissionCondition{{Expression: tc.condition}}
 			}

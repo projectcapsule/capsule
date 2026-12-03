@@ -48,7 +48,7 @@ func mutateDeviceClassDefaults(ctx context.Context, obj *unstructured.Unstructur
 
 		for j := range body.Mutate {
 			mutation := &body.Mutate[j]
-			if mutation.Devices.Class == "" {
+			if mutation.Devices.Classes.Device == "" {
 				continue
 			}
 
@@ -64,7 +64,7 @@ func mutateDeviceClassDefaults(ctx context.Context, obj *unstructured.Unstructur
 			}
 
 			if mutation.Action != "" && mutation.Action != rules.MutationActionMerge {
-				return false, fmt.Errorf("rules[%d].mutate[%d].devices.class: only merge is supported", i, j)
+				return false, fmt.Errorf("rules[%d].mutate[%d].devices.classes.device: only merge is supported", i, j)
 			}
 
 			raw, _, err := unstructured.NestedFieldNoCopy(working.Object, path...)
@@ -81,7 +81,7 @@ func mutateDeviceClassDefaults(ctx context.Context, obj *unstructured.Unstructur
 				return false, fmt.Errorf("%s must be an array", strings.Join(path, "."))
 			}
 
-			updated, changed, err := defaultDeviceRequests(requests, mutation.Devices.Class, beta1)
+			updated, changed, err := defaultDeviceRequests(requests, mutation.Devices.Classes.Device, beta1)
 			if err != nil {
 				return false, fmt.Errorf("%s: %w", strings.Join(path, "."), err)
 			}

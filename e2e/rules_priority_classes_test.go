@@ -68,7 +68,7 @@ var _ = Describe("PriorityClass namespace profiles", Label("tenant", "rules", "w
 			DeferCleanup(DeleteInBackground, class)
 		}
 
-		policy := func(profile string, action rules.ActionType, targets []rules.WorkloadValidationTarget, matches ...rules.WorkloadClassMatch) *rules.NamespaceRuleBodyTenant {
+		policy := func(profile string, action rules.ActionType, targets []rules.WorkloadValidationTarget, matches ...rules.ClassMatch) *rules.NamespaceRuleBodyTenant {
 			body := &rules.NamespaceRuleBodyTenant{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 				Action:    action,
 				Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Targets: targets, Classes: rules.WorkloadClassEnforcement{Priority: matches}},
@@ -81,11 +81,11 @@ var _ = Describe("PriorityClass namespace profiles", Label("tenant", "rules", "w
 		}
 
 		a := &capsulev1beta2.Tenant{Name: prefix + "-a", Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-a"}}, Rules: []*rules.NamespaceRuleBodyTenant{
-			policy("named", rules.ActionTypeDeny, nil, rules.WorkloadClassMatch{Expression: "^" + prefix + "-"}),
-			policy("named", rules.ActionTypeAllow, nil, rules.WorkloadClassMatch{Exact: []string{gold}}),
-			policy("named", rules.ActionTypeAudit, nil, rules.WorkloadClassMatch{Exact: []string{gold, bronze}}),
-			policy("selected", rules.ActionTypeAllow, nil, rules.WorkloadClassMatch{MatchLabels: premium}),
-			policy("templates", rules.ActionTypeAllow, []rules.WorkloadValidationTarget{rules.ValidatePod, rules.ValidateDeployment}, rules.WorkloadClassMatch{Exact: []string{silver}}),
+			policy("named", rules.ActionTypeDeny, nil, rules.ClassMatch{Expression: "^" + prefix + "-"}),
+			policy("named", rules.ActionTypeAllow, nil, rules.ClassMatch{Exact: []string{gold}}),
+			policy("named", rules.ActionTypeAudit, nil, rules.ClassMatch{Exact: []string{gold, bronze}}),
+			policy("selected", rules.ActionTypeAllow, nil, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: premium}}),
+			policy("templates", rules.ActionTypeAllow, []rules.WorkloadValidationTarget{rules.ValidatePod, rules.ValidateDeployment}, rules.ClassMatch{Exact: []string{silver}}),
 			// An unrelated conditional rule that matches every Pod of this spec: it must
 			// not make updates check a class they keep.
 			{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"pc-profile": "named"}}, NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
@@ -95,7 +95,7 @@ var _ = Describe("PriorityClass namespace profiles", Label("tenant", "rules", "w
 			}}},
 		}}}
 		b := &capsulev1beta2.Tenant{Name: prefix + "-b", Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-b"}}, Rules: []*rules.NamespaceRuleBodyTenant{
-			policy("", rules.ActionTypeAllow, nil, rules.WorkloadClassMatch{Exact: []string{bronze}}),
+			policy("", rules.ActionTypeAllow, nil, rules.ClassMatch{Exact: []string{bronze}}),
 		}}}
 
 		for _, tnt := range []*capsulev1beta2.Tenant{a, b} {
@@ -272,19 +272,19 @@ var _ = Describe("PriorityClass namespace profiles", Label("tenant", "rules", "w
 		Eventually(func(g Gomega) {
 			current := &capsulev1beta2.Tenant{}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), current)).To(Succeed())
-			current.Spec.Rules[1].Enforce.Workloads.Classes.Priority = []rules.WorkloadClassMatch{{}}
+			current.Spec.Rules[1].Enforce.Workloads.Classes.Priority = []rules.ClassMatch{{}}
 
 			err := k8sClient.Update(ctx, current)
 			if err == nil {
 				Fail("an empty priority class matcher was accepted")
 			}
 
-			g.Expect(err).To(MatchError(And(ContainSubstring("workloads.classes.priority[0]"), ContainSubstring("at least one of exact, exp, matchLabels or matchExpressions must be set"))))
+			g.Expect(err).To(MatchError(And(ContainSubstring("workloads.classes.priority[0]"), ContainSubstring("at least one of exact, exp or selector must be set; negate requires a name criterion"))))
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 
 		storedTenant := &capsulev1beta2.Tenant{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), storedTenant)).To(Succeed())
-		Expect(storedTenant.Spec.Rules[1].Enforce.Workloads.Classes.Priority).To(Equal([]rules.WorkloadClassMatch{{Exact: []string{gold}}}))
+		Expect(storedTenant.Spec.Rules[1].Enforce.Workloads.Classes.Priority).To(Equal([]rules.ClassMatch{{Exact: []string{gold}}}))
 
 		By("applying a changed rule to new Pods while existing Pods stay updatable next to a conditional rule")
 		Eventually(func() error {
@@ -293,14 +293,14 @@ var _ = Describe("PriorityClass namespace profiles", Label("tenant", "rules", "w
 				return err
 			}
 
-			current.Spec.Rules[1].Enforce.Workloads.Classes.Priority = []rules.WorkloadClassMatch{{Exact: []string{silver}}}
+			current.Spec.Rules[1].Enforce.Workloads.Classes.Priority = []rules.ClassMatch{{Exact: []string{silver}}}
 
 			return k8sClient.Update(ctx, current)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		TenantReady(a, metav1.ConditionTrue, defaultTimeoutInterval)
 		waitWorkloadClassProfile(ctx, named, func(g Gomega, bodies []*rules.NamespaceRuleBodyNamespace) {
 			g.Expect(bodies).To(HaveLen(4))
-			g.Expect(bodies[1].Enforce.Workloads.Classes.Priority).To(Equal([]rules.WorkloadClassMatch{{Exact: []string{silver}}}))
+			g.Expect(bodies[1].Enforce.Workloads.Classes.Priority).To(Equal([]rules.ClassMatch{{Exact: []string{silver}}}))
 		})
 		create(ownerA, pod(named, silver))
 		deny(ownerA, pod(named, gold), "is denied by namespace rule")

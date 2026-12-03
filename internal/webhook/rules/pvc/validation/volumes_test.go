@@ -53,14 +53,14 @@ func newVolumeFixture() *volumeFixture {
 			Storage:    rules.NamespaceRuleEnforceStorageBody{Volumes: []rules.PersistentVolumeMatch{{Name: "restore", Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"pool": "restore"}}}}},
 		},
 	}
-	f.tenant = &capsule.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", UID: "tenant-a-uid"}, Spec: capsule.TenantSpec{Rules: []*rules.NamespaceRuleBodyTenant{{NamespaceRuleBodyNamespace: f.body, NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"profile": "restore"}}}}}}
-	f.ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "destination", Labels: map[string]string{"profile": "restore"}, OwnerReferences: []metav1.OwnerReference{{APIVersion: capsule.GroupVersion.String(), Kind: "Tenant", Name: f.tenant.Name, UID: f.tenant.UID}}}}
-	f.status = &capsule.RuleStatus{ObjectMeta: metav1.ObjectMeta{Name: meta.NameForManagedRuleStatus(), Namespace: f.ns.Name}, Status: capsule.RuleStatusStatus{Rules: []*rules.NamespaceRuleBodyNamespace{f.body}}}
-	f.old = &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: f.ns.Name}, Spec: corev1.PersistentVolumeClaimSpec{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: meta.TenantLabel, Operator: metav1.LabelSelectorOpIn, Values: []string{f.tenant.Name}}}}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending}}
+	f.tenant = &capsule.Tenant{Name: "tenant-a", UID: "tenant-a-uid", Spec: capsule.TenantSpec{Rules: []*rules.NamespaceRuleBodyTenant{{NamespaceRuleBodyNamespace: f.body, NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"profile": "restore"}}}}}}
+	f.ns = &corev1.Namespace{Name: "destination", Labels: map[string]string{"profile": "restore"}, OwnerReferences: []metav1.OwnerReference{{APIVersion: capsule.GroupVersion.String(), Kind: "Tenant", Name: f.tenant.Name, UID: f.tenant.UID}}}
+	f.status = &capsule.RuleStatus{Name: meta.NameForManagedRuleStatus(), Namespace: f.ns.Name, Status: capsule.RuleStatusStatus{Rules: []*rules.NamespaceRuleBodyNamespace{f.body}}}
+	f.old = &corev1.PersistentVolumeClaim{Name: "data", Namespace: f.ns.Name, Spec: corev1.PersistentVolumeClaimSpec{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: meta.TenantLabel, Operator: metav1.LabelSelectorOpIn, Values: []string{f.tenant.Name}}}}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending}}
 	f.claim = f.old.DeepCopy()
 	f.claim.Spec.VolumeName = "restored"
-	f.pv = &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: f.claim.Spec.VolumeName, Labels: map[string]string{"pool": "restore", "keep": "original"}}, Spec: corev1.PersistentVolumeSpec{ClaimRef: &corev1.ObjectReference{Name: "destination-copy", Namespace: "staging"}}}
-	f.req = admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update, Namespace: f.ns.Name, Kind: metav1.GroupVersionKind{Version: "v1", Kind: "PersistentVolumeClaim"}, UserInfo: authenticationv1.UserInfo{Username: "system:serviceaccount:staging:restorer", Groups: []string{"restorers"}}}}
+	f.pv = &corev1.PersistentVolume{Name: f.claim.Spec.VolumeName, Labels: map[string]string{"pool": "restore", "keep": "original"}, Spec: corev1.PersistentVolumeSpec{ClaimRef: &corev1.ObjectReference{Name: "destination-copy", Namespace: "staging"}}}
+	f.req = admission.Request{Operation: admissionv1.Update, Namespace: f.ns.Name, Kind: metav1.GroupVersionKind{Version: "v1", Kind: "PersistentVolumeClaim"}, UserInfo: authenticationv1.UserInfo{Username: "system:serviceaccount:staging:restorer", Groups: []string{"restorers"}}}
 	return f
 }
 

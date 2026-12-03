@@ -17,27 +17,27 @@ import (
 func TestValidateDeviceClassRules(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		matches []rules.DeviceClassMatch
+		matches []rules.ClassMatch
 		want    string
 	}{
 		{name: "omitted"},
-		{name: "template name", matches: []rules.DeviceClassMatch{{Exact: []string{"{{ .tenant.metadata.name }}-gpu"}}}},
-		{name: "names", matches: []rules.DeviceClassMatch{{Exact: []string{"gpu.example.com"}}}},
-		{name: "explicit match all", matches: []rules.DeviceClassMatch{{Selector: &metav1.LabelSelector{}}}},
-		{name: "regex", matches: []rules.DeviceClassMatch{{Expression: "^gpu-", Negate: true}}},
-		{name: "empty matcher", matches: []rules.DeviceClassMatch{{}}, want: "exact or exp is required"},
-		{name: "invalid regex", matches: []rules.DeviceClassMatch{{Expression: "["}}, want: ".exp"},
-		{name: "blank regex", matches: []rules.DeviceClassMatch{{Expression: " "}}, want: ".exp must not be blank"},
-		{name: "invalid name", matches: []rules.DeviceClassMatch{{Exact: []string{"INVALID/CLASS"}}}, want: ".exact"},
-		{name: "empty name", matches: []rules.DeviceClassMatch{{Exact: []string{""}}}, want: ".exact"},
-		{name: "too many names", matches: []rules.DeviceClassMatch{{Exact: slices.Repeat([]string{"gpu"}, 65)}}, want: "at most 64"},
-		{name: "too long expression", matches: []rules.DeviceClassMatch{{Expression: strings.Repeat("x", 4097)}}, want: "4096"},
-		{name: "too many matchers", matches: slices.Repeat([]rules.DeviceClassMatch{{Exact: []string{"gpu"}}}, 65), want: "at most 64"},
-		{name: "invalid selector", matches: []rules.DeviceClassMatch{{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "tenant", Operator: "Other"}}}}}, want: ".selector"},
-		{name: "negate without name", matches: []rules.DeviceClassMatch{{Negate: true, Selector: &metav1.LabelSelector{}}}, want: "exact or exp"},
+		{name: "template name", matches: []rules.ClassMatch{{Exact: []string{"{{ .tenant.metadata.name }}-gpu"}}}},
+		{name: "names", matches: []rules.ClassMatch{{Exact: []string{"gpu.example.com"}}}},
+		{name: "explicit match all", matches: []rules.ClassMatch{{Selector: &metav1.LabelSelector{}}}},
+		{name: "regex", matches: []rules.ClassMatch{{Expression: "^gpu-", Negate: true}}},
+		{name: "empty matcher", matches: []rules.ClassMatch{{}}, want: "at least one of"},
+		{name: "invalid regex", matches: []rules.ClassMatch{{Expression: "["}}, want: ".exp"},
+		{name: "blank regex", matches: []rules.ClassMatch{{Expression: " "}}, want: ".exp must not be blank"},
+		{name: "invalid name", matches: []rules.ClassMatch{{Exact: []string{"INVALID/CLASS"}}}, want: ".exact"},
+		{name: "empty name", matches: []rules.ClassMatch{{Exact: []string{""}}}, want: ".exact"},
+		{name: "too many names", matches: []rules.ClassMatch{{Exact: slices.Repeat([]string{"gpu"}, 65)}}, want: "at most 64"},
+		{name: "too long expression", matches: []rules.ClassMatch{{Expression: strings.Repeat("x", 4097)}}, want: "4096"},
+		{name: "too many matchers", matches: slices.Repeat([]rules.ClassMatch{{Exact: []string{"gpu"}}}, 65), want: "at most 64"},
+		{name: "invalid selector", matches: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "tenant", Operator: "Other"}}}}}, want: ".selector"},
+		{name: "negate without name", matches: []rules.ClassMatch{{Negate: true, Selector: &metav1.LabelSelector{}}}, want: "negate requires"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: tc.matches}}}
+			body := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: rules.DeviceClassEnforcement{Device: tc.matches}}}}
 			err := ValidateRuleStatusBody(nil, []*rules.NamespaceRuleBodyNamespace{body})
 			if tc.want == "" {
 				require.NoError(t, err)

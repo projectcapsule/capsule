@@ -45,15 +45,16 @@ func TestGatewayClassAdmissionVersions(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/%s", version, operation, tc.name), func(t *testing.T) {
 					scheme := overlapScheme(t)
 					require.NoError(t, gatewayv1.Install(scheme))
-					body := ingressClassRule(rules.ActionTypeAllow, rules.IngressTypeGateway, rules.IngressClassMatch{Exact: []string{"edge"}})
+					body := ingressClassRule(rules.ActionTypeAllow, rules.IngressTypeGateway, rules.ClassMatch{Exact: []string{"edge"}})
 					if tc.selector {
-						body.Ingress.Classes = []rules.IngressClassMatch{{MatchLabels: map[string]string{"env": "customer"}}}
+						body.Ingress.Classes.Gateway = []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}}}
 					}
 					if tc.denial != "" {
 						body.Action = rules.ActionTypeDeny
 					}
 					if tc.hostnames {
-						body.Ingress.Classes = nil
+						body.Ingress.Types = []rules.IngressType{rules.IngressTypeGateway}
+						body.Ingress.Classes.Gateway = nil
 						body.Ingress.Hostnames = []apiruntime.ExpressionMatch{{Exact: []string{"app.example.com"}}}
 					}
 					tenant := &capsulev1beta2.Tenant{Name: "tenant", UID: "tenant"}

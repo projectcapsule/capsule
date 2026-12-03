@@ -11,7 +11,7 @@ import (
 )
 
 func TestDeviceMutationRoundTripAndCopy(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"devices":null}`, `{"devices":{"class":null}}`, `{"devices":{"class":"gpu-default"}}`} {
+	for _, raw := range []string{`{}`, `{"devices":null}`, `{"devices":{"classes":{"device":null}}}`, `{"devices":{"classes":{"device":"gpu-default"}}}`} {
 		var mutation NamespaceRuleMutation
 		require.NoError(t, json.Unmarshal([]byte(raw), &mutation))
 		copy := mutation.DeepCopy()
@@ -21,10 +21,10 @@ func TestDeviceMutationRoundTripAndCopy(t *testing.T) {
 		var decoded NamespaceRuleMutation
 		require.NoError(t, json.Unmarshal(encoded, &decoded))
 		require.Equal(t, mutation, decoded)
-		if mutation.Devices.Class == "" {
+		if mutation.Devices.Classes.Device == "" {
 			require.NotContains(t, string(encoded), "devices")
 		}
-		copy.Devices.Class = "different"
-		require.NotEqual(t, mutation.Devices.Class, copy.Devices.Class)
+		copy.Devices.Classes.Device = "different"
+		require.NotEqual(t, mutation.Devices.Classes.Device, copy.Devices.Classes.Device)
 	}
 }

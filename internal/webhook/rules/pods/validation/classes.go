@@ -51,7 +51,7 @@ type workloadClass struct {
 	// applies reports whether a rule matches this class of the Pod.
 	applies func(*apirules.NamespaceRuleEnforceBody) bool
 	// matches returns the class matchers of a rule.
-	matches func(*apirules.NamespaceRuleEnforceBody) []apirules.WorkloadClassMatch
+	matches func(*apirules.NamespaceRuleEnforceBody) []apirules.ClassMatch
 	// object returns an empty class object to read into.
 	object func() client.Object
 }
@@ -70,7 +70,7 @@ var (
 		missing:   events.ReasonMissingPriorityClass,
 		name:      func(pod *corev1.Pod) string { return pod.Spec.PriorityClassName },
 		applies:   appliesToPriorityClasses,
-		matches: func(body *apirules.NamespaceRuleEnforceBody) []apirules.WorkloadClassMatch {
+		matches: func(body *apirules.NamespaceRuleEnforceBody) []apirules.ClassMatch {
 			return body.Workloads.Classes.Priority
 		},
 		object: func() client.Object { return &schedulingv1.PriorityClass{} },
@@ -90,7 +90,7 @@ var (
 		missing:   events.ReasonMissingRuntimeClass,
 		name:      func(pod *corev1.Pod) string { return ptr.Deref(pod.Spec.RuntimeClassName, "") },
 		applies:   appliesToRuntimeClasses,
-		matches: func(body *apirules.NamespaceRuleEnforceBody) []apirules.WorkloadClassMatch {
+		matches: func(body *apirules.NamespaceRuleEnforceBody) []apirules.ClassMatch {
 			return body.Workloads.Classes.Runtime
 		},
 		object: func() client.Object { return &nodev1.RuntimeClass{} },
@@ -204,21 +204,24 @@ func (h *podRules) validateClasses(
 	}
 
 	classes := &classReader{reader: reader, class: class, name: name}
+	enforcing := false
 
-	evaluation, err := evaluatePodRules(pod, enforceBodies, podRuleSet[apirules.WorkloadClassMatch]{
+	evaluation, err := evaluatePodRules(pod, enforceBodies, podRuleSet[apirules.ClassMatch]{
 		Name:        class.set,
 		EventReason: class.forbidden,
 		Values: func(*corev1.Pod) []ruleengine.Value {
 			return []ruleengine.Value{{Value: name, Path: class.path}}
 		},
-		Rules: func(body *apirules.NamespaceRuleEnforceBody) []apirules.WorkloadClassMatch {
+		Rules: func(body *apirules.NamespaceRuleEnforceBody) []apirules.ClassMatch {
 			if !class.applies(body) {
 				return nil
 			}
 
+			enforcing = body.Action.OrDefault() != apirules.ActionTypeAudit
+
 			return h.classesToMatch(class.matches(body), body.Action.OrDefault(), name)
 		},
-		Matches: func(match apirules.WorkloadClassMatch, value ruleengine.Value) (ruleengine.Match, error) {
+		Matches: func(match apirules.ClassMatch, value ruleengine.Value) (ruleengine.Match, error) {
 			if match.HasNameMatch() {
 				matched, err := match.NameMatch().MatchesWithExpressionMatcher(h.regexCache, value.Value)
 				if err != nil {
@@ -234,19 +237,27 @@ func (h *podRules) validateClasses(
 				return ruleengine.Match{}, nil
 			}
 
-			selector, err := h.selectors.GetOrCompile(&match.LabelSelector)
+			selector, err := h.selectors.GetOrCompile(match.Selector)
 			if err != nil {
 				return ruleengine.Match{}, err
 			}
 
 			stored, err := classes.get(ctx)
-			if err != nil || stored == nil {
+			if err != nil {
 				return ruleengine.Match{}, err
+			}
+
+			if stored == nil {
+				if enforcing {
+					return ruleengine.Match{}, fmt.Errorf("%s %q cannot be resolved for class selector enforcement", class.kind, name)
+				}
+
+				return ruleengine.Match{}, nil
 			}
 
 			return ruleengine.Match{Matched: selector.Matches(labels.Set(stored.GetLabels()))}, nil
 		},
-		RuleDescription:    apirules.WorkloadClassMatch.Describe,
+		RuleDescription:    apirules.ClassMatch.Describe,
 		AllowedDescription: class.allowed,
 	})
 	if classes.err != nil {
@@ -307,9 +318,9 @@ func (c *workloadClass) missingClass(object client.Object, bodies []*apirules.Na
 // class by name decides the rule: matching the others could only read the class
 // for nothing, and a failed read would turn the decision into a server error.
 // Audit rules keep every entry, since each match is recorded.
-func (h *podRules) classesToMatch(classes []apirules.WorkloadClassMatch, action apirules.ActionType, name string) []apirules.WorkloadClassMatch {
+func (h *podRules) classesToMatch(classes []apirules.ClassMatch, action apirules.ActionType, name string) []apirules.ClassMatch {
 	// Without a selector no entry reads the class, so there is nothing to narrow.
-	if action == apirules.ActionTypeAudit || !slices.ContainsFunc(classes, apirules.WorkloadClassMatch.HasSelector) {
+	if action == apirules.ActionTypeAudit || !slices.ContainsFunc(classes, apirules.ClassMatch.HasSelector) {
 		return classes
 	}
 

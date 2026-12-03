@@ -147,7 +147,7 @@ func TestVolumeAttributesClassClaimTemplates(t *testing.T) {
 			{
 				// The first value a rule blocks decides; the later ones aren't read.
 				name: "the first forbidden class decides", volumes: []corev1.Volume{ephemeralClaim("scratch", new("ghost")), ephemeralClaim("cache", new("bronze"))}, classReads: 1,
-				denied: notAllowedAt("ghost", ephemeralClassPath(kind, 0, "scratch")),
+				denied: `VolumeAttributesClass "ghost" cannot be resolved for class selector enforcement`,
 			},
 			{name: "templates without a class are not checked", volumes: []corev1.Volume{ephemeralClaim("scratch", nil), ephemeralClaim("cache", new(""))}, skipped: true},
 			{name: "other volumes are not checked", volumes: []corev1.Volume{emptyDir("tmp")}, skipped: true},
@@ -162,12 +162,16 @@ func TestVolumeAttributesClassClaimTemplates(t *testing.T) {
 					require.Empty(t, recorder.emitted)
 				} else {
 					requireDenied(t, response, tc.denied)
-					require.Equal(t, []string{events.ReasonForbiddenVolumeAttributesClass}, recorder.reasons())
+					if tc.name == "the first forbidden class decides" {
+						require.Empty(t, recorder.reasons(), "unresolved references do not emit a normal policy decision")
+					} else {
+						require.Equal(t, []string{events.ReasonForbiddenVolumeAttributesClass}, recorder.reasons())
 
-					regarding, ok := recorder.emitted[0].Regarding().(client.Object)
-					require.True(t, ok)
-					require.Equal(t, kind, regarding.GetObjectKind().GroupVersionKind().Kind, "the event belongs to the object with the template")
-					require.Equal(t, "db", regarding.GetName())
+						regarding, ok := recorder.emitted[0].Regarding().(client.Object)
+						require.True(t, ok)
+						require.Equal(t, kind, regarding.GetObjectKind().GroupVersionKind().Kind, "the event belongs to the object with the template")
+						require.Equal(t, "db", regarding.GetName())
+					}
 				}
 
 				require.Equal(t, tc.classReads, cl.classGets.Load())

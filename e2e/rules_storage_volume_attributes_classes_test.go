@@ -67,18 +67,18 @@ var _ = Describe("VolumeAttributesClass rules", Label("tenant", "rules", "storag
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"attribute-profile": prefix}},
 			NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 				Action: rules.ActionTypeAllow,
-				Storage: rules.NamespaceRuleEnforceStorageBody{AttributeClasses: []rules.StorageClassMatch{
+				Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Attributes: []rules.ClassMatch{
 					{Exact: []string{className("silver")}},
 					{Expression: "^" + prefix + "-csi-"},
-					{MatchLabels: map[string]string{"attribute-tier": "customer"}},
-				}},
+					{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"attribute-tier": "customer"}}},
+				}}},
 			}},
 		}
 		deny := rules.NamespaceRuleBodyTenant{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{
 			Audience: []rules.Audience{{Kind: rules.AudienceKindCustom, Name: string(rules.CustomAudienceTenantOwner)}},
 			Enforce: &rules.NamespaceRuleEnforceBody{
 				Action:  rules.ActionTypeDeny,
-				Storage: rules.NamespaceRuleEnforceStorageBody{AttributeClasses: []rules.StorageClassMatch{{Exact: []string{className("gold")}}}},
+				Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Attributes: []rules.ClassMatch{{Exact: []string{className("gold")}}}}},
 			},
 		}}
 
@@ -122,7 +122,7 @@ var _ = Describe("VolumeAttributesClass rules", Label("tenant", "rules", "storag
 				g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
 				g.Expect(status.Status.Rules).To(HaveLen(count))
 				if count > 0 {
-					g.Expect(status.Status.Rules[0].Enforce.Storage.AttributeClasses).To(HaveLen(classes))
+					g.Expect(status.Status.Rules[0].Enforce.Storage.Classes.Attributes).To(HaveLen(classes))
 				}
 			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		}
@@ -238,7 +238,7 @@ var _ = Describe("VolumeAttributesClass rules", Label("tenant", "rules", "storag
 
 		By("rejecting other classes, including one whose labels can't be read because it doesn't exist")
 		reject(ownerA, claim(restricted, "bronze", new(className("bronze"))), notAllowed("bronze"))
-		reject(ownerA, claim(restricted, "ghost", new(className("ghost"))), notAllowed("ghost"))
+		reject(ownerA, claim(restricted, "ghost", new(className("ghost"))), fmt.Sprintf("VolumeAttributesClass %q cannot be resolved for class selector enforcement", className("ghost")))
 
 		By("admitting a claim without a class, to which Kubernetes applies none")
 		admit(ownerA, claim(restricted, "none", nil))
@@ -368,7 +368,7 @@ var _ = Describe("VolumeAttributesClass rules", Label("tenant", "rules", "storag
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(a), tnt); err != nil {
 				return err
 			}
-			tnt.Spec.Rules[0].Enforce.Storage.AttributeClasses = allow.Enforce.Storage.AttributeClasses[:2]
+			tnt.Spec.Rules[0].Enforce.Storage.Classes.Attributes = allow.Enforce.Storage.Classes.Attributes[:2]
 			return k8sClient.Update(ctx, tnt)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		TenantReady(a, metav1.ConditionTrue, defaultTimeoutInterval)

@@ -45,9 +45,8 @@ func (*metadataRules) OnDelete(client.Client, client.Reader, *unstructured.Unstr
 
 // mutate reads the configured PriorityClass through the manager's cached
 // client: the API server rechecks the priority it sets, so a stale value is
-// rejected. Nothing rechecks whether the Pod's own class was the global
-// default, so the API reader answers that, as it does for the scheduling of
-// an assigned RuntimeClass, which nothing rechecks either.
+// rejected. The API reader resolves class cache misses and the scheduling of
+// an assigned RuntimeClass, which nothing rechecks afterward.
 func (h *metadataRules) mutate(c client.Client, reader client.Reader, obj, old *unstructured.Unstructured, bodies []*apirules.NamespaceRuleBodyNamespace) handlers.Func {
 	return func(ctx context.Context, req admission.Request) *admission.Response {
 		gvk := schema.GroupVersionKind{Group: req.Kind.Group, Version: req.Kind.Version, Kind: req.Kind.Kind}
@@ -119,8 +118,8 @@ func mutateClassDefaults(ctx context.Context, obj *unstructured.Unstructured, gv
 	switch {
 	case isDeviceClaim(gvk):
 		return mutateDeviceClassDefaults(ctx, obj, bodies, conditions)
-	case isClaim(gvk):
-		return mutateAttributeClassDefaults(ctx, obj, bodies, conditions)
+	case isClaim(gvk) || isSnapshot(gvk):
+		return MutateStorageClasses(ctx, obj, bodies, conditions)
 	default:
 		return false, nil
 	}

@@ -34,12 +34,12 @@ func Handler(cfg configuration.Configuration, version *version.Version, conditio
 
 func (h *handler) OnCreate(
 	c client.Client,
-	_ client.Reader,
+	reader client.Reader,
 	decoder admission.Decoder,
 	_ events.EventRecorder,
 ) handlers.Func {
 	return func(ctx context.Context, req admission.Request) *admission.Response {
-		return h.mutate(ctx, req, c, decoder)
+		return h.mutate(ctx, req, c, decoder, reader)
 	}
 }
 
@@ -56,16 +56,16 @@ func (h *handler) OnDelete(
 
 func (h *handler) OnUpdate(
 	c client.Client,
-	_ client.Reader,
+	reader client.Reader,
 	decoder admission.Decoder,
 	_ events.EventRecorder,
 ) handlers.Func {
 	return func(ctx context.Context, req admission.Request) *admission.Response {
-		return h.mutate(ctx, req, c, decoder)
+		return h.mutate(ctx, req, c, decoder, reader)
 	}
 }
 
-func (h *handler) mutate(ctx context.Context, req admission.Request, c client.Client, decoder admission.Decoder) *admission.Response {
+func (h *handler) mutate(ctx context.Context, req admission.Request, c client.Client, decoder admission.Decoder, readers ...client.Reader) *admission.Response {
 	var response *admission.Response
 
 	switch req.Resource {
@@ -75,7 +75,12 @@ func (h *handler) mutate(ctx context.Context, req admission.Request, c client.Cl
 	case metav1.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}:
 		response = mutatePodDefaults(ctx, req, c, decoder, req.Namespace)
 	case metav1.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}:
-		response = mutatePVCDefaults(ctx, req, c, decoder, req.Namespace)
+		reader := client.Reader(c)
+		if len(readers) > 0 && readers[0] != nil {
+			reader = readers[0]
+		}
+
+		response = mutatePVCDefaults(ctx, req, c, decoder, req.Namespace, storageRuleOptions{reader: reader, cfg: h.cfg})
 	case metav1.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, metav1.GroupVersionResource{Group: "networking.k8s.io", Version: "v1beta1", Resource: "ingresses"}:
 		response = mutateIngressDefaults(ctx, req, h.version, c, decoder, req.Namespace)
 	case metav1.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}:

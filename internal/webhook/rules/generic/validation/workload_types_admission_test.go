@@ -288,7 +288,7 @@ func TestWorkloadScaleAdmissionEnforcesClasses(t *testing.T) {
 		Audience: []rules.Audience{{Kind: rules.AudienceKindUser, Name: "owner"}},
 		Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Workloads: rules.NamespaceRuleEnforceWorkloadsBody{
 			Targets: []rules.WorkloadValidationTarget{rules.ValidateDeployment},
-			Classes: rules.WorkloadClassEnforcement{Runtime: []rules.WorkloadClassMatch{{Exact: []string{"forbidden"}}}},
+			Classes: rules.WorkloadClassEnforcement{Runtime: []rules.ClassMatch{{Exact: []string{"forbidden"}}}},
 		}},
 	}}
 

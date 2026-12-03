@@ -130,12 +130,15 @@ func (f *ingressProfileFixture) profile(ns *corev1.Namespace, hasClasses bool, m
 		found := false
 		var defaults []string
 		for _, body := range status.Status.Rules {
-			if body.Enforce != nil && len(body.Enforce.Ingress.Classes) > 0 {
+			if body.Enforce != nil && (len(body.Enforce.Ingress.Classes.Ingress) > 0 || len(body.Enforce.Ingress.Classes.Gateway) > 0) {
 				found = true
 			}
 			for _, m := range body.Mutate {
-				if m.Ingress.Class != "" {
-					defaults = append(defaults, m.Ingress.Class)
+				if m.Ingress.Classes.Gateway != "" {
+					defaults = append(defaults, m.Ingress.Classes.Gateway)
+				}
+				if m.Ingress.Classes.Ingress != "" {
+					defaults = append(defaults, m.Ingress.Classes.Ingress)
 				}
 			}
 		}
@@ -186,8 +189,8 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 	It("composes names, selectors and hostnames across namespace profiles and tenants", func() {
 		f := newIngressProfileFixture(func(name string) []*rules.NamespaceRuleBodyTenant {
 			return []*rules.NamespaceRuleBodyTenant{
-				ingressProfileRule("private", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Hostnames: []apiruntime.ExpressionMatch{{Exact: []string{"app.example.com"}}}, Classes: []rules.IngressClassMatch{{Exact: []string{name + "-edge"}}, {Expression: "^" + regexp.QuoteMeta(name) + "-public$"}, {MatchLabels: map[string]string{classProfileLabel: name}}}}}}),
-				ingressProfileRule("private", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Classes: []rules.IngressClassMatch{{Exact: []string{name + "-blocked"}}}}}}),
+				ingressProfileRule("private", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Hostnames: []apiruntime.ExpressionMatch{{Exact: []string{"app.example.com"}}}, Classes: rules.IngressClassEnforcement{Ingress: []rules.ClassMatch{{Exact: []string{name + "-edge"}}, {Expression: "^" + regexp.QuoteMeta(name) + "-public$"}, {Selector: &metav1.LabelSelector{MatchLabels: map[string]string{classProfileLabel: name}}}}, Gateway: []rules.ClassMatch{{Exact: []string{name + "-edge"}}, {Expression: "^" + regexp.QuoteMeta(name) + "-public$"}, {Selector: &metav1.LabelSelector{MatchLabels: map[string]string{classProfileLabel: name}}}}}}}}),
+				ingressProfileRule("private", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Ingress: rules.NamespaceRuleEnforceIngressBody{Classes: rules.IngressClassEnforcement{Ingress: []rules.ClassMatch{{Exact: []string{name + "-blocked"}}}, Gateway: []rules.ClassMatch{{Exact: []string{name + "-blocked"}}}}}}}),
 			}
 		})
 		a, other, b := f.namespace(0, "private"), f.namespace(0, "other"), f.namespace(1, "private")
@@ -268,11 +271,11 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 
 	It("defaults and replaces classes in ordered conditional mutations", func() {
 		f := newIngressProfileFixture(func(name string) []*rules.NamespaceRuleBodyTenant {
-			base := &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{{Conditions: []rules.AdmissionCondition{{Expression: `!has(object.metadata.labels) || !('skip-class' in object.metadata.labels)`}}, Ingress: rules.IngressMutation{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Class: "{{ .tenant.metadata.name }}-edge"}}}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Classes: []rules.IngressClassMatch{{Exact: []string{name + "-edge", name + "-forced", name + "-public"}}}}}}
+			base := &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{{Conditions: []rules.AdmissionCondition{{Expression: `!has(object.metadata.labels) || !('skip-class' in object.metadata.labels)`}}, Ingress: rules.IngressMutation{Classes: rules.IngressClassMutation{Ingress: "{{ .tenant.metadata.name }}-edge", Gateway: "{{ .tenant.metadata.name }}-edge"}}}}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Ingress: rules.NamespaceRuleEnforceIngressBody{Classes: rules.IngressClassEnforcement{Ingress: []rules.ClassMatch{{Exact: []string{name + "-edge", name + "-forced", name + "-public"}}}, Gateway: []rules.ClassMatch{{Exact: []string{name + "-edge", name + "-forced", name + "-public"}}}}}}}
 			merge := ingressProfileRule("merge", base)
 			replace := base.DeepCopy()
-			replace.Mutate = append(replace.Mutate, rules.NamespaceRuleMutation{Action: rules.MutationActionReplace, Ingress: rules.IngressMutation{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Class: name + "-forced"}})
-			return []*rules.NamespaceRuleBodyTenant{merge, ingressProfileRule("replace", replace), ingressProfileRule("merge", &rules.NamespaceRuleBodyNamespace{Audience: []rules.Audience{{Kind: rules.AudienceKindUser, Name: name + "-not-owner"}}, Mutate: []rules.NamespaceRuleMutation{{Action: rules.MutationActionReplace, Ingress: rules.IngressMutation{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Class: name + "-blocked"}}}})}
+			replace.Mutate = append(replace.Mutate, rules.NamespaceRuleMutation{Action: rules.MutationActionReplace, Ingress: rules.IngressMutation{Classes: rules.IngressClassMutation{Ingress: name + "-forced", Gateway: name + "-forced"}}})
+			return []*rules.NamespaceRuleBodyTenant{merge, ingressProfileRule("replace", replace), ingressProfileRule("merge", &rules.NamespaceRuleBodyNamespace{Audience: []rules.Audience{{Kind: rules.AudienceKindUser, Name: name + "-not-owner"}}, Mutate: []rules.NamespaceRuleMutation{{Action: rules.MutationActionReplace, Ingress: rules.IngressMutation{Classes: rules.IngressClassMutation{Ingress: name + "-blocked", Gateway: name + "-blocked"}}}}})}
 		})
 		a, replace, other, b := f.namespace(0, "merge"), f.namespace(0, "replace"), f.namespace(0, "other"), f.namespace(1, "merge")
 		f.profile(a, true, f.tenants[0].Name+"-edge")
@@ -307,7 +310,7 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 
 	It("updates namespace profiles and preserves legacy restrictions and tenant isolation", func() {
 		f := newIngressProfileFixture(func(name string) []*rules.NamespaceRuleBodyTenant {
-			return []*rules.NamespaceRuleBodyTenant{ingressProfileRule("private", &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{{Ingress: rules.IngressMutation{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Class: name + "-edge"}}}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Classes: []rules.IngressClassMatch{{Exact: []string{name + "-edge", name + "-public", name + "-forced"}}}}}})}
+			return []*rules.NamespaceRuleBodyTenant{ingressProfileRule("private", &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{{Ingress: rules.IngressMutation{Classes: rules.IngressClassMutation{Ingress: name + "-edge", Gateway: name + "-edge"}}}}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Ingress: rules.NamespaceRuleEnforceIngressBody{Classes: rules.IngressClassEnforcement{Ingress: []rules.ClassMatch{{Exact: []string{name + "-edge", name + "-public", name + "-forced"}}}, Gateway: []rules.ClassMatch{{Exact: []string{name + "-edge", name + "-public", name + "-forced"}}}}}}})}
 		})
 		Eventually(func() error {
 			latest := &capsulev1beta2.Tenant{}
@@ -340,7 +343,8 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 				return err
 			}
 			latest.Spec.Rules[1].Mutate[0].Action = rules.MutationActionReplace
-			latest.Spec.Rules[1].Mutate[0].Ingress.Class = latest.Name + "-forced"
+			latest.Spec.Rules[1].Mutate[0].Ingress.Classes.Ingress = latest.Name + "-forced"
+			latest.Spec.Rules[1].Mutate[0].Ingress.Classes.Gateway = latest.Name + "-forced"
 			return k8sClient.Update(f.ctx, latest)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		f.profile(a, true, f.tenants[0].Name+"-forced")
@@ -388,7 +392,7 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 			if err := k8sClient.Get(f.ctx, client.ObjectKeyFromObject(f.tenants[0]), current); err != nil {
 				return err
 			}
-			current.Spec.Rules[1].Enforce.Ingress.Classes = []rules.IngressClassMatch{{Expression: "("}}
+			current.Spec.Rules[1].Enforce.Ingress.Classes.Ingress = []rules.ClassMatch{{Expression: "("}}
 			err := k8sClient.Update(f.ctx, current)
 			if apierrors.IsConflict(err) {
 				return err
@@ -396,20 +400,20 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 			if err == nil {
 				StopTrying("invalid policy update succeeded").Now()
 			}
-			if !strings.Contains(err.Error(), "ingress.classes[0].exp") {
+			if !strings.Contains(err.Error(), "ingress.classes.ingress[0].exp") {
 				return err
 			}
 			return nil
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		Expect(k8sClient.Get(f.ctx, client.ObjectKeyFromObject(f.tenants[0]), latest)).To(Succeed())
-		Expect(latest.Spec.Rules[1].Enforce.Ingress.Classes[0].Exact).To(ContainElement(f.tenants[0].Name + "-edge"))
+		Expect(latest.Spec.Rules[1].Enforce.Ingress.Classes.Ingress[0].Exact).To(ContainElement(f.tenants[0].Name + "-edge"))
 	})
 	It("audits class rules while suppressing dry-run effects", func() {
 		f := newIngressProfileFixture(func(name string) []*rules.NamespaceRuleBodyTenant {
 			return []*rules.NamespaceRuleBodyTenant{
-				ingressProfileRule("audit", &rules.NamespaceRuleBodyNamespace{Audience: []rules.Audience{{Kind: rules.AudienceKindUser, Name: name + "-not-owner"}}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Classes: []rules.IngressClassMatch{{Exact: []string{name + "-edge"}}}}}}),
-				ingressProfileRule("audit", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAudit, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Classes: []rules.IngressClassMatch{{Exact: []string{name + "-edge"}}}}}}),
-				ingressProfileRule("deny", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Ingress: rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway}, Classes: []rules.IngressClassMatch{{Exact: []string{name + "-blocked"}}}}}}),
+				ingressProfileRule("audit", &rules.NamespaceRuleBodyNamespace{Audience: []rules.Audience{{Kind: rules.AudienceKindUser, Name: name + "-not-owner"}}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Ingress: rules.NamespaceRuleEnforceIngressBody{Classes: rules.IngressClassEnforcement{Ingress: []rules.ClassMatch{{Exact: []string{name + "-edge"}}}, Gateway: []rules.ClassMatch{{Exact: []string{name + "-edge"}}}}}}}),
+				ingressProfileRule("audit", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAudit, Ingress: rules.NamespaceRuleEnforceIngressBody{Classes: rules.IngressClassEnforcement{Ingress: []rules.ClassMatch{{Exact: []string{name + "-edge"}}}, Gateway: []rules.ClassMatch{{Exact: []string{name + "-edge"}}}}}}}),
+				ingressProfileRule("deny", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Ingress: rules.NamespaceRuleEnforceIngressBody{Classes: rules.IngressClassEnforcement{Ingress: []rules.ClassMatch{{Exact: []string{name + "-blocked"}}}, Gateway: []rules.ClassMatch{{Exact: []string{name + "-blocked"}}}}}}}),
 			}
 		})
 		a, b, denied := f.namespace(0, "audit"), f.namespace(1, "audit"), f.namespace(0, "deny")

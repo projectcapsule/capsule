@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
@@ -17,17 +19,17 @@ import (
 // for their enforcement matchers and their mutation default.
 var workloadClassFields = []struct {
 	name     string
-	matches  func(*WorkloadClassEnforcement) *[]WorkloadClassMatch
+	matches  func(*WorkloadClassEnforcement) *[]ClassMatch
 	assigned func(*WorkloadClassMutation) *string
 }{
-	{name: "priority", matches: func(c *WorkloadClassEnforcement) *[]WorkloadClassMatch { return &c.Priority }, assigned: func(c *WorkloadClassMutation) *string { return &c.Priority }},
-	{name: "runtime", matches: func(c *WorkloadClassEnforcement) *[]WorkloadClassMatch { return &c.Runtime }, assigned: func(c *WorkloadClassMutation) *string { return &c.Runtime }},
+	{name: "priority", matches: func(c *WorkloadClassEnforcement) *[]ClassMatch { return &c.Priority }, assigned: func(c *WorkloadClassMutation) *string { return &c.Priority }},
+	{name: "runtime", matches: func(c *WorkloadClassEnforcement) *[]ClassMatch { return &c.Runtime }, assigned: func(c *WorkloadClassMutation) *string { return &c.Runtime }},
 }
 
 func TestWorkloadClassEnforcementRoundTripAndIsolation(t *testing.T) {
 	for _, field := range workloadClassFields {
 		t.Run(field.name, func(t *testing.T) {
-			source := `{"classes":{"` + field.name + `":[{"exact":["internal.example.com"],"exp":"^[a-z0-9-]+\\.example\\.com$","matchLabels":{"env":"customer"},"matchExpressions":[{"key":"tier","operator":"In","values":["gold"]}]}]}}`
+			source := `{"classes":{"` + field.name + `":[{"exact":["internal.example.com"],"exp":"^[a-z0-9-]+\\.example\\.com$","selector":{"matchLabels":{"env":"customer"},"matchExpressions":[{"key":"tier","operator":"In","values":["gold"]}]}}]}}`
 
 			var original NamespaceRuleEnforceWorkloadsBody
 			require.NoError(t, yaml.UnmarshalStrict([]byte(source), &original))
@@ -35,7 +37,7 @@ func TestWorkloadClassEnforcementRoundTripAndIsolation(t *testing.T) {
 			match := (*field.matches(&original.Classes))[0]
 			require.Equal(t, []string{"internal.example.com"}, match.Exact)
 			require.Equal(t, `^[a-z0-9-]+\.example\.com$`, match.Expression)
-			require.Equal(t, map[string]string{"env": "customer"}, match.MatchLabels)
+			require.Equal(t, map[string]string{"env": "customer"}, match.Selector.MatchLabels)
 			require.True(t, match.HasNameMatch())
 			require.True(t, match.HasSelector())
 
@@ -46,19 +48,19 @@ func TestWorkloadClassEnforcementRoundTripAndIsolation(t *testing.T) {
 			copied := original.DeepCopy()
 			copiedMatch := &(*field.matches(&copied.Classes))[0]
 			copiedMatch.Exact[0] = "changed"
-			copiedMatch.MatchLabels["env"] = "changed"
-			copiedMatch.MatchExpressions[0].Values[0] = "changed"
+			copiedMatch.Selector.MatchLabels["env"] = "changed"
+			copiedMatch.Selector.MatchExpressions[0].Values[0] = "changed"
 			require.Equal(t, "internal.example.com", match.Exact[0])
-			require.Equal(t, "customer", match.MatchLabels["env"])
-			require.Equal(t, "gold", match.MatchExpressions[0].Values[0])
+			require.Equal(t, "customer", match.Selector.MatchLabels["env"])
+			require.Equal(t, "gold", match.Selector.MatchExpressions[0].Values[0])
 		})
 	}
 
 	// The class kinds are independent lists of one rule.
 	var both NamespaceRuleEnforceWorkloadsBody
 	require.NoError(t, yaml.UnmarshalStrict([]byte(`{"classes":{"priority":[{"exact":["gold"]}],"runtime":[{"exact":["kata"]}]}}`), &both))
-	require.Equal(t, []WorkloadClassMatch{{Exact: []string{"gold"}}}, both.Classes.Priority)
-	require.Equal(t, []WorkloadClassMatch{{Exact: []string{"kata"}}}, both.Classes.Runtime)
+	require.Equal(t, []ClassMatch{{Exact: []string{"gold"}}}, both.Classes.Priority)
+	require.Equal(t, []ClassMatch{{Exact: []string{"kata"}}}, both.Classes.Runtime)
 }
 
 func TestWorkloadClassEnforcementOmission(t *testing.T) {
@@ -93,7 +95,7 @@ func TestWorkloadClassEnforcementScopesTargets(t *testing.T) {
 
 	for _, field := range workloadClassFields {
 		var classes WorkloadClassEnforcement
-		*field.matches(&classes) = []WorkloadClassMatch{{MatchLabels: map[string]string{"env": "customer"}}}
+		*field.matches(&classes) = []ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}}}
 		require.True(t, classes.HasPolicies())
 
 		for _, tc := range []struct {

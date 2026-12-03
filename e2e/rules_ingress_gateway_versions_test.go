@@ -6,6 +6,8 @@ package e2e
 import (
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,8 +46,7 @@ var _ = Describe("Gateway API v1 profiles with served-version compatibility", La
 			return []*rules.NamespaceRuleBodyTenant{ingressProfileRule("private", &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 				Action: rules.ActionTypeAllow,
 				Ingress: rules.NamespaceRuleEnforceIngressBody{
-					Types: []rules.IngressType{rules.IngressTypeGateway}, Hostnames: []apiruntime.ExpressionMatch{{Exact: []string{"app.example.com"}}},
-					Classes: []rules.IngressClassMatch{{Exact: []string{name + "-edge"}}, {MatchLabels: map[string]string{classProfileLabel: name}}},
+					Types: []rules.IngressType{rules.IngressTypeGateway}, Hostnames: []apiruntime.ExpressionMatch{{Exact: []string{"app.example.com"}}}, Classes: rules.IngressClassEnforcement{Gateway: []rules.ClassMatch{{Exact: []string{name + "-edge"}}, {Selector: &metav1.LabelSelector{MatchLabels: map[string]string{classProfileLabel: name}}}}},
 				},
 			}})}
 		})
@@ -92,14 +93,14 @@ var _ = Describe("Gateway API v1 profiles with served-version compatibility", La
 	It("applies v1 class defaults and replacements to served Gateway versions", func() {
 		f := newIngressProfileFixture(func(name string) []*rules.NamespaceRuleBodyTenant {
 			merge := &rules.NamespaceRuleBodyNamespace{
-				Mutate: []rules.NamespaceRuleMutation{{Ingress: rules.IngressMutation{Types: []rules.IngressType{rules.IngressTypeGateway}, Class: "{{ .tenant.metadata.name }}-edge"}}},
+				Mutate: []rules.NamespaceRuleMutation{{Ingress: rules.IngressMutation{Classes: rules.IngressClassMutation{Gateway: "{{ .tenant.metadata.name }}-edge"}}}},
 				Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Ingress: rules.NamespaceRuleEnforceIngressBody{
-					Types: []rules.IngressType{rules.IngressTypeGateway}, Classes: []rules.IngressClassMatch{{Exact: []string{name + "-edge", name + "-forced", name + "-public"}}},
+					Types: []rules.IngressType{rules.IngressTypeGateway}, Classes: rules.IngressClassEnforcement{Gateway: []rules.ClassMatch{{Exact: []string{name + "-edge", name + "-forced", name + "-public"}}}},
 				}},
 			}
 			replace := merge.DeepCopy()
 			replace.Mutate[0].Action = rules.MutationActionReplace
-			replace.Mutate[0].Ingress.Class = name + "-forced"
+			replace.Mutate[0].Ingress.Classes.Gateway = name + "-forced"
 			return []*rules.NamespaceRuleBodyTenant{ingressProfileRule("merge", merge), ingressProfileRule("replace", replace)}
 		})
 		a, replace, other, b := f.namespace(0, "merge"), f.namespace(0, "replace"), f.namespace(0, "other"), f.namespace(1, "merge")

@@ -6,6 +6,8 @@ package invalidator
 import (
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectcapsule/capsule/internal/cache"
@@ -18,17 +20,17 @@ func TestCollectWorkloadClassRegexes(t *testing.T) {
 	priority := apiruntime.ExpressionRegex{Expression: `^[a-z0-9-]+\.example\.com$`}
 	runtime := apiruntime.ExpressionRegex{Expression: `^(kata|gvisor)-[a-z]+$`}
 	b := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
-		Storage: rules.NamespaceRuleEnforceStorageBody{Classes: []rules.StorageClassMatch{{Expression: storage.Expression}}},
+		Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Snapshot: []rules.ClassMatch{{Expression: storage.Expression}}}},
 		Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{
-			Priority: []rules.WorkloadClassMatch{
+			Priority: []rules.ClassMatch{
 				{Expression: priority.Expression},
 				{Exact: []string{"exact-only"}},
-				{MatchLabels: map[string]string{"env": "customer"}},
+				{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}},
 			},
-			Runtime: []rules.WorkloadClassMatch{
+			Runtime: []rules.ClassMatch{
 				{Expression: runtime.Expression},
 				{Exact: []string{"exact-only"}},
-				{MatchLabels: map[string]string{"env": "customer"}},
+				{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}},
 			},
 		}},
 	}}
@@ -44,7 +46,7 @@ func TestCollectWorkloadClassRegexes(t *testing.T) {
 	// A rule that only matches runtime classes keeps its expression warm too.
 	set = map[string]apiruntime.ExpressionRegex{}
 	collectRegexExpressionsFromNamespaceRules(set, []*rules.NamespaceRuleBodyNamespace{{Enforce: &rules.NamespaceRuleEnforceBody{
-		Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Runtime: []rules.WorkloadClassMatch{{Expression: runtime.Expression}}}},
+		Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Runtime: []rules.ClassMatch{{Expression: runtime.Expression}}}},
 	}}})
 	require.Equal(t, map[string]apiruntime.ExpressionRegex{cache.HashRegex(runtime): runtime}, set)
 }

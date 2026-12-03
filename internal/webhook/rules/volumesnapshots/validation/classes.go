@@ -29,7 +29,7 @@ const (
 )
 
 func appliesToVolumeSnapshots(body *rules.NamespaceRuleEnforceBody) bool {
-	return body.GetStorageClassTargets(rules.StorageTargetVolumeSnapshot)
+	return len(body.Storage.Classes.Snapshot) > 0
 }
 
 func hasClassRules(bodies []*rules.NamespaceRuleEnforceBody) bool {
@@ -97,20 +97,24 @@ func (h *volumeSnapshotRules) evaluate(
 		return missingClass(obj, old, enforce, everyRequest(bodies)), nil
 	}
 
-	return ruleengine.EvaluateEnforce(obj, enforce, ruleengine.Set[rules.StorageClassMatch, *snapshotv1.VolumeSnapshot]{
+	enforcing := false
+
+	return ruleengine.EvaluateEnforce(obj, enforce, ruleengine.Set[rules.ClassMatch, *snapshotv1.VolumeSnapshot]{
 		Name:        classSetName,
 		EventReason: events.ReasonForbiddenVolumeSnapshotClass,
 		Values: func(*snapshotv1.VolumeSnapshot) []ruleengine.Value {
 			return []ruleengine.Value{{Value: name, Path: classPath}}
 		},
-		Rules: func(body *rules.NamespaceRuleEnforceBody) []rules.StorageClassMatch {
+		Rules: func(body *rules.NamespaceRuleEnforceBody) []rules.ClassMatch {
 			if !appliesToVolumeSnapshots(body) {
 				return nil
 			}
 
-			return rules.StorageClassesToMatch(body.Action, body.Storage.Classes, h.regexCache, name)
+			enforcing = body.Action.OrDefault() != rules.ActionTypeAudit
+
+			return rules.ClassesToMatch(body.Action, body.Storage.Classes.Snapshot, h.regexCache, name)
 		},
-		Matches: func(match rules.StorageClassMatch, value ruleengine.Value) (ruleengine.Match, error) {
+		Matches: func(match rules.ClassMatch, value ruleengine.Value) (ruleengine.Match, error) {
 			if match.HasNameMatch() {
 				matched, err := match.NameMatch().MatchesWithExpressionMatcher(h.regexCache, value.Value)
 				if err != nil {
@@ -126,19 +130,27 @@ func (h *volumeSnapshotRules) evaluate(
 				return ruleengine.Match{}, nil
 			}
 
-			selector, err := h.selectors.GetOrCompile(&match.LabelSelector)
+			selector, err := h.selectors.GetOrCompile(match.Selector)
 			if err != nil {
 				return ruleengine.Match{}, err
 			}
 
 			class, err := classes.get(ctx)
-			if err != nil || class == nil {
+			if err != nil {
 				return ruleengine.Match{}, err
+			}
+
+			if class == nil {
+				if enforcing {
+					return ruleengine.Match{}, fmt.Errorf("VolumeSnapshotClass %q cannot be resolved for class selector enforcement", value.Value)
+				}
+
+				return ruleengine.Match{}, nil
 			}
 
 			return ruleengine.Match{Matched: selector.Matches(labels.Set(class.Labels)), MatchedValue: match.Describe()}, nil
 		},
-		RuleDescription:    rules.StorageClassMatch.Describe,
+		RuleDescription:    rules.ClassMatch.Describe,
 		AllowedDescription: "Allowed classes",
 	})
 }
@@ -192,7 +204,7 @@ func missingClass(obj, old *snapshotv1.VolumeSnapshot, enforce []*rules.Namespac
 			EventReason: events.ReasonMissingVolumeSnapshotClass,
 			Action:      rules.ActionTypeDeny,
 			Value:       value,
-			Message:     fmt.Sprintf("volume snapshot class is required at %s because class rules target %s", classPath, rules.StorageTargetVolumeSnapshot),
+			Message:     fmt.Sprintf("volume snapshot class is required at %s because class rules target %s", classPath, "volumesnapshot"),
 		}
 	}
 

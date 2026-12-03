@@ -12,21 +12,21 @@ import (
 )
 
 // HasNameMatch reports whether exact or exp is set.
-func (m StorageClassMatch) HasNameMatch() bool {
+func (m ClassMatch) HasNameMatch() bool {
 	return len(m.Exact) > 0 || m.Expression != ""
 }
 
 // HasSelector reports whether matching reads the labels of the class object.
-func (m StorageClassMatch) HasSelector() bool {
-	return len(m.MatchLabels) > 0 || len(m.MatchExpressions) > 0
+func (m ClassMatch) HasSelector() bool {
+	return m.Selector != nil
 }
 
 // NameMatch returns exact and exp as an expression match for the shared regex cache.
-func (m StorageClassMatch) NameMatch() runtime.ExpressionMatch {
-	return runtime.ExpressionMatch{Expression: m.Expression, Exact: m.Exact}
+func (m ClassMatch) NameMatch() runtime.ExpressionMatch {
+	return runtime.ExpressionMatch{Expression: m.Expression, Negate: m.Negate, Exact: m.Exact}
 }
 
-func (m StorageClassMatch) Describe() string {
+func (m ClassMatch) Describe() string {
 	parts := make([]string, 0, 2)
 
 	if m.HasNameMatch() {
@@ -34,18 +34,18 @@ func (m StorageClassMatch) Describe() string {
 	}
 
 	if m.HasSelector() {
-		parts = append(parts, "selector: "+metav1.FormatLabelSelector(&m.LabelSelector))
+		parts = append(parts, "selector: "+metav1.FormatLabelSelector(m.Selector))
 	}
 
 	return strings.Join(parts, "; ")
 }
 
-// StorageClassesToMatch returns the entries of a rule to match against a class
+// ClassesToMatch returns the entries of a rule to match against a class
 // name. The entries of an allow or deny rule are ORed, so the first one that
 // matches the name decides the rule: matching the others could only read the
 // class object for nothing, and a failed read would turn the decision into a
 // server error. Audit rules keep every entry, since each match is recorded.
-func StorageClassesToMatch(action ActionType, classes []StorageClassMatch, matcher runtime.ExpressionRegexMatcher, name string) []StorageClassMatch {
+func ClassesToMatch(action ActionType, classes []ClassMatch, matcher runtime.ExpressionRegexMatcher, name string) []ClassMatch {
 	if action.OrDefault() == ActionTypeAudit {
 		return classes
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 func validateDeviceMutation(path string, mutation rules.NamespaceRuleMutation) error {
-	name := mutation.Devices.Class
+	name := mutation.Devices.Classes.Device
 	if name == "" {
 		return nil
 	}
