@@ -69,6 +69,8 @@ type Manager struct {
 	ruleStatusWrites        *lru.Cache
 	namespaceProvisioningMu sync.Mutex
 	namespaceProvisioning   map[string]*namespaceProvisioningSync
+	// when each Tenant's next Namespace quota reservation expires
+	namespaceLedgerRequeues sync.Map
 }
 
 type supportedClasses struct {
@@ -321,7 +323,14 @@ func (r *Manager) Reconcile(ctx context.Context, request ctrl.Request) (result c
 		return reconcile.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 
-	return reconcile.Result{RequeueAfter: tenantutils.LegacyQuotaRequeueAfter(instance.Annotations, time.Now())}, reconcileError
+	requeue := tenantutils.LegacyQuotaRequeueAfter(instance.Annotations, time.Now())
+	if next, ok := r.namespaceLedgerRequeues.LoadAndDelete(instance.Name); ok {
+		if d, _ := next.(time.Duration); d > 0 && (requeue == 0 || d < requeue) {
+			requeue = d
+		}
+	}
+
+	return reconcile.Result{RequeueAfter: requeue}, reconcileError
 }
 
 func (r *Manager) reconcile(ctx context.Context, log logr.Logger, instance *capsulev1beta2.Tenant) (err error) {
@@ -359,7 +368,12 @@ func (r *Manager) reconcile(ctx context.Context, log logr.Logger, instance *caps
 		errs = append(errs, fmt.Errorf("namespace(s) had reconciliation errors: %w", err))
 	}
 
-	if err = r.runPhase(log, "namespace_quota_ledger", func() error { return r.syncNamespaceQuotaLedger(ctx, instance) }); err != nil {
+	if err = r.runPhase(log, "namespace_quota_ledger", func() error {
+		next, err := r.syncNamespaceQuotaLedger(ctx, instance)
+		r.namespaceLedgerRequeues.Store(instance.Name, next)
+
+		return err
+	}); err != nil {
 		errs = append(errs, fmt.Errorf("cannot sync namespace quota ledger: %w", err))
 	}
 

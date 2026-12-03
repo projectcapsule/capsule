@@ -5,9 +5,14 @@ package validation
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -16,6 +21,7 @@ import (
 	ad "github.com/projectcapsule/capsule/pkg/runtime/admission"
 	"github.com/projectcapsule/capsule/pkg/runtime/events"
 	"github.com/projectcapsule/capsule/pkg/runtime/handlers"
+	"github.com/projectcapsule/capsule/pkg/tenant"
 	"github.com/projectcapsule/capsule/pkg/users"
 )
 
@@ -26,7 +32,7 @@ func QuotaHandler() handlers.TypedHandlerWithTenantUser[*corev1.Namespace] {
 }
 
 func (h *quotaHandler) OnCreate(
-	_ client.Client,
+	c client.Client,
 	reader client.Reader,
 	_ users.AdmissionUser,
 	ns *corev1.Namespace,
@@ -35,7 +41,11 @@ func (h *quotaHandler) OnCreate(
 	tnt *capsulev1beta2.Tenant,
 ) handlers.Func {
 	return func(ctx context.Context, req admission.Request) *admission.Response {
-		return h.handle(ctx, req, reader, recorder, ns, tnt)
+		if resp := h.handle(ctx, req, reader, recorder, ns, tnt); resp != nil {
+			return resp
+		}
+
+		return h.reserve(ctx, req, c, reader, recorder, ns, tnt)
 	}
 }
 
@@ -66,6 +76,74 @@ func (h *quotaHandler) OnUpdate(
 	return func(ctx context.Context, req admission.Request) *admission.Response {
 		return h.handle(ctx, req, reader, recorder, ns, tnt)
 	}
+}
+
+// reserve takes a slot of the Tenant's Namespace quota in its QuantityLedger.
+// The status count alone lags behind concurrent creates: each of them could
+// see a free slot. Ledger writes are serialized by optimistic concurrency, so
+// only as many creates as there are free slots get a reservation.
+func (h *quotaHandler) reserve(
+	ctx context.Context,
+	req admission.Request,
+	c client.Client,
+	reader client.Reader,
+	recorder events.EventRecorder,
+	ns *corev1.Namespace,
+	tnt *capsulev1beta2.Tenant,
+) *admission.Response {
+	if !tnt.HasNamespaceQuota() {
+		return nil
+	}
+
+	quota := int64(*tnt.Spec.NamespaceOptions.Quota)
+	allowed := true
+
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		ledger := &capsulev1beta2.QuantityLedger{}
+		if err := reader.Get(ctx, tenant.NamespaceLedgerKey(tnt), ledger); err != nil {
+			return err
+		}
+
+		// Not provisioned or not counted yet (first quota, upgrade): the
+		// status check above is all there is until the controller catches up.
+		if !tenant.NamespaceLedgerReady(ledger) {
+			return nil
+		}
+
+		var changed bool
+
+		allowed, changed = tenant.ReserveNamespace(ledger, quota, string(req.UID), ns.Name, time.Now())
+		if !changed || (req.DryRun != nil && *req.DryRun) {
+			return nil
+		}
+
+		return c.Status().Update(ctx, ledger)
+	})
+
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		resp := admission.Errored(http.StatusInternalServerError, fmt.Errorf("cannot reserve a slot of the namespace quota: %w", err))
+
+		return &resp
+	case !allowed:
+		recorder.LabeledEvent(
+			ns,
+			corev1.EventTypeWarning,
+			events.ReasonOverprovision,
+			events.ActionValidationDenied,
+			"namespace cannot be attached, quota exceeded for the elected tenant",
+		).
+			WithRelated(tnt).
+			WithTenantLabel(tnt).
+			WithRequestAnnotations(req).
+			Emit(ctx)
+
+		return ad.Deny(caperrors.NewNamespaceQuotaExceededError().Error())
+	}
+
+	return nil
 }
 
 func (h *quotaHandler) handle(
