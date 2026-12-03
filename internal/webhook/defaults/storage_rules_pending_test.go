@@ -102,6 +102,11 @@ func BenchmarkStorageLegacyDefaultFreshness(b *testing.B) {
 				require.NoError(b, c.Get(b.Context(), client.ObjectKey{Name: "solar"}, tnt))
 				tnt.Spec.Rules = nil
 				require.NoError(b, c.Update(b.Context(), tnt))
+				status := &capsule.RuleStatus{}
+				key := client.ObjectKey{Namespace: ns, Name: meta.NameForManagedRuleStatus()}
+				require.NoError(b, c.Get(b.Context(), key, status))
+				status.Status.Rules = nil
+				require.NoError(b, c.Update(b.Context(), status))
 			} else {
 				status := &capsule.RuleStatus{}
 				require.NoError(b, c.Get(b.Context(), client.ObjectKey{Namespace: ns, Name: meta.NameForManagedRuleStatus()}, status))
@@ -124,5 +129,87 @@ func BenchmarkStorageLegacyDefaultFreshness(b *testing.B) {
 			b.ReportMetric(float64(c.gets.Load())/float64(b.N), "gets/op")
 			b.ReportMetric(float64(c.lists.Load())/float64(b.N), "indexed-lists/op")
 		})
+	}
+}
+
+func TestStorageRuleRemovalDefaultOrder(t *testing.T) {
+	for _, state := range []string{"awaiting projection", "pending status", "converged", "missing status"} {
+		for _, input := range []struct {
+			name  string
+			class *string
+		}{{"missing", nil}, {"native default", new("standard")}, {"explicit", new("solar-silver")}, {"empty", new("")}} {
+			for _, legacyFirst := range []bool{true, false} {
+				order := "rules-first"
+				if legacyFirst {
+					order = "legacy-first"
+				}
+				t.Run(state+"/"+input.name+"/"+order, func(t *testing.T) {
+					c, ns := storageRuleFixture(t, rules.MutationActionMerge, true, 2)
+					tnt := &capsule.Tenant{}
+					require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: "solar"}, tnt))
+					tnt.Spec.Rules = nil
+					require.NoError(t, c.Update(t.Context(), tnt))
+					status := &capsule.RuleStatus{}
+					key := client.ObjectKey{Namespace: ns, Name: meta.NameForManagedRuleStatus()}
+					require.NoError(t, c.Get(t.Context(), key, status))
+					status.Spec = status.Status.Rules
+					status.Generation = 2
+					status.Status.ObservedGeneration = 2
+					switch state {
+					case "pending status":
+						status.Spec = nil
+						status.Generation = 3
+					case "converged":
+						status.Spec = nil
+						status.Status.Rules = nil
+					}
+					if state == "missing status" {
+						require.NoError(t, c.Delete(t.Context(), status))
+					} else {
+						require.NoError(t, c.Update(t.Context(), status))
+					}
+					legacy := Handler(nil, nil, nil)
+					modern := rulesmutation.Register(nil, nil).GetHandlers()[0]
+					chain := []handlers.Handler{modern, legacy}
+					if legacyFirst {
+						chain = []handlers.Handler{legacy, modern}
+					}
+					req := pvcRequest(t, admissionv1.Create, ns, input.class)
+					req.Kind = metav1.GroupVersionKind{Version: "v1", Kind: "PersistentVolumeClaim"}
+					decoder := admission.NewDecoder(c.Scheme())
+					for range 2 {
+						for _, handler := range chain {
+							response := handler.OnCreate(c, c, decoder, events.NewDiscardRecorder())(t.Context(), req)
+							if response == nil {
+								continue
+							}
+							require.True(t, response.Allowed, "%v", response.Result)
+							if len(response.Patches) == 0 {
+								continue
+							}
+							raw, err := json.Marshal(response.Patches)
+							require.NoError(t, err)
+							patch, err := jsonpatch.DecodePatch(raw)
+							require.NoError(t, err)
+							req.Object.Raw, err = patch.Apply(req.Object.Raw)
+							require.NoError(t, err)
+						}
+					}
+					want := "solar-gold"
+					if input.class != nil {
+						want = *input.class
+						if want == "standard" && state != "awaiting projection" {
+							want = "solar-gold"
+						}
+					} else if state == "awaiting projection" {
+						want = "solar-silver"
+					}
+					var claim corev1.PersistentVolumeClaim
+					require.NoError(t, json.Unmarshal(req.Object.Raw, &claim))
+					require.NotNil(t, claim.Spec.StorageClassName)
+					require.Equal(t, want, *claim.Spec.StorageClassName, "both webhooks must use the same effective namespace profile after rule removal")
+				})
+			}
+		}
 	}
 }

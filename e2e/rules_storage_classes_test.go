@@ -189,6 +189,18 @@ var _ = Describe("StorageClass namespace profiles", Label("tenant", "rules", "st
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		admit(ownerA, claim(defaulted, nil), gold)
 		admit(ownerA, claim(open, nil), silver)
+		By("returning to the legacy default after removing the last namespace class mutation")
+		Eventually(func() error {
+			current := &capsule.Tenant{}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(a), current); err != nil {
+				return err
+			}
+			current.Spec.Rules = current.Spec.Rules[:1]
+			return k8sClient.Update(ctx, current)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		ready(defaulted, 1, "")
+		admit(ownerA, claim(defaulted, nil), silver)
+		admit(ownerA, claim(open, nil), silver)
 		Eventually(func() error {
 			current := &capsule.Tenant{}
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(a), current); err != nil {
