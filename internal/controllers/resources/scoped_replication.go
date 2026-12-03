@@ -40,6 +40,65 @@ func (c *inventoryCheckpoint) start(items meta.ProcessedItems) {
 	}
 }
 
+func (c *inventoryCheckpoint) recordPublished(items meta.ProcessedItems) {
+	if c == nil || !c.started {
+		return
+	}
+
+	for _, item := range items {
+		c.items.UpdateItem(item)
+	}
+}
+
+func publishBridgeStatus[T client.Object](
+	ctx context.Context,
+	statusClient client.Client,
+	reader client.Reader,
+	instance T,
+	factory func() T,
+	statusOf func(T) *capsulev1beta2.TenantResourceCommonStatus,
+	checkpoint *inventoryCheckpoint,
+	bridge meta.ProcessedItems,
+) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		latest := factory()
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(instance), latest); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+
+		if latest.GetUID() != instance.GetUID() {
+			return apierrors.NewNotFound(capsulev1beta2.GroupVersion.WithResource("replications").GroupResource(), instance.GetName())
+		}
+
+		if !latest.GetDeletionTimestamp().IsZero() && !controllerutil.ContainsFinalizer(latest, meta.ControllerFinalizer) {
+			return apierrors.NewNotFound(capsulev1beta2.GroupVersion.WithResource("replications").GroupResource(), instance.GetName())
+		}
+
+		status := statusOf(latest)
+		original := status.DeepCopy()
+
+		for _, item := range bridge {
+			status.ProcessedItems.UpdateItem(item)
+		}
+
+		status.UpdateStats()
+
+		if reflect.DeepEqual(*original, *status) {
+			checkpoint.recordPublished(bridge)
+
+			return nil
+		}
+
+		if err := statusClient.Status().Update(ctx, latest); err != nil {
+			return err
+		}
+
+		checkpoint.recordPublished(bridge)
+
+		return nil
+	})
+}
+
 func (c *inventoryCheckpoint) merge(latest, applied meta.ProcessedItems) (meta.ProcessedItems, bool) {
 	if c == nil {
 		return applied, false

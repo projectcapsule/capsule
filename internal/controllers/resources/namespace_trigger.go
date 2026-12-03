@@ -385,13 +385,20 @@ func (r *NamespaceTrigger) replicateGlobal(
 
 	owner := meta.GetLooseOwnerReference(tntResource)
 
+	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, &owner)
+	if r.globalStatus.client != nil && r.globalStatus.reader != nil {
+		opts.PublishStatus = func(ctx context.Context, bridge meta.ProcessedItems) error {
+			return r.globalStatus.Patch(ctx, tntResource, scope, bridge)
+		}
+	}
+
 	items, reconcileErr := r.processor.ReconcileNamespace(
 		ctx,
 		log,
 		c,
 		tntResource.Status.ProcessedItems,
 		acc,
-		replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, &owner),
+		opts,
 		scope,
 	)
 
@@ -445,13 +452,20 @@ func (r *NamespaceTrigger) replicateNamespaced(
 
 	// A TenantResource is namespaced, hence it cannot own objects living in another
 	// Namespace: no owner reference is set, mirroring the full reconciliation.
+	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil)
+	if r.namespacedStatus.client != nil && r.namespacedStatus.reader != nil {
+		opts.PublishStatus = func(ctx context.Context, bridge meta.ProcessedItems) error {
+			return r.namespacedStatus.Patch(ctx, tntResource, scope, bridge)
+		}
+	}
+
 	items, reconcileErr := r.processor.ReconcileNamespace(
 		ctx,
 		log,
 		c,
 		tntResource.Status.ProcessedItems,
 		acc,
-		replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil),
+		opts,
 		scope,
 	)
 

@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -15,14 +16,18 @@ import (
 	k8smeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
 	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
+	"github.com/projectcapsule/capsule/pkg/runtime/indexers/tenantresource"
+	"github.com/projectcapsule/capsule/pkg/runtime/ssa"
 )
 
 func TestObjectForProcessedItem(t *testing.T) {
@@ -363,5 +368,230 @@ func TestProcessorMigratesPositionalGeneratorOriginsWithoutRecreatingObjects(t *
 			require.NotContains(t, mf.Manager, "0/generator-0-2/")
 		}
 		require.True(t, hasMigratedOwner, "expected migrated SSA manager %q on %s", wantOwner, name)
+	}
+}
+
+
+func makeGenTestID(namespace, name, tenant, origin string) gvk.ResourceID {
+	return gvk.ResourceID{
+		TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+			TenantResourceID: gvk.TenantResourceID{Tenant: tenant},
+			Origin:           origin,
+		},
+		Version:   "v1",
+		Kind:      "ConfigMap",
+		Namespace: namespace,
+		Name:      name,
+	}
+}
+
+func makeGenTestConfigMap(namespace, name string, data map[string]any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata":   map[string]any{"namespace": namespace, "name": name},
+		"data":       data,
+	}}
+}
+
+func TestReconcileMigratesOverlappingGeneratorSuffixesWithoutFieldConflict(t *testing.T) {
+	p, _ := policyProcessor()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "solar-prod"}}
+	c := fake.NewClientBuilder().WithObjects(ns).WithReturnManagedFields().Build()
+	p.GatherClient = c
+	ctx := t.Context()
+
+	prefix := "testprefix"
+	oldID1 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-1")
+	oldID2 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-2")
+	owner1 := prefix + "/" + oldID1.FieldOwner("")
+	owner2 := prefix + "/" + oldID2.FieldOwner("")
+
+	frag1 := makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"first": "v1"})
+	require.NoError(t, c.Patch(ctx, frag1, client.Apply, client.FieldOwner(owner1)))
+	frag2 := makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"second": "v2"})
+	require.NoError(t, c.Patch(ctx, frag2, client.Apply, client.FieldOwner(owner2)))
+
+	existing := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "shared-cm"}, existing))
+	existing.UID = "shared-overlap-uid"
+	require.NoError(t, c.Update(ctx, existing))
+
+	now := metav1.Now()
+	processed := meta.ProcessedItems{
+		{
+			ResourceID: oldID1,
+			ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+				Type:      meta.ReadyCondition,
+				Status:    metav1.ConditionTrue,
+				Created:   true,
+				LastApply: now,
+			},
+		},
+		{
+			ResourceID: oldID2,
+			ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+				Type:      meta.ReadyCondition,
+				Status:    metav1.ConditionTrue,
+				Created:   false,
+				LastApply: now,
+			},
+		},
+	}
+
+	acc := make(Accumulator)
+	newID0 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-0")
+	newID1 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-1")
+	AccumulatorAdd(acc, newID0, AccumulatorObject{
+		Origin: newID0.TenantResourceIDWithOrigin,
+		Object: makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"first": "v1-updated"}),
+	})
+	AccumulatorAdd(acc, newID1, AccumulatorObject{
+		Origin: newID1.TenantResourceIDWithOrigin,
+		Object: makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"second": "v2"}),
+	})
+
+	opts := ProcessorOptions{
+		FieldOwnerPrefix: prefix,
+		Prune:            true,
+		Adopt:            true,
+		Force:            false,
+	}
+	require.NoError(t, p.Reconcile(ctx, logr.Discard(), c, &processed, acc, opts))
+
+	after := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "shared-cm"}, after))
+	require.Equal(t, types.UID("shared-overlap-uid"), after.UID)
+	require.Equal(t, map[string]string{"first": "v1-updated", "second": "v2"}, after.Data)
+}
+
+func TestReconcileSharedTargetPruningPreservesMigratedSurvivorWithProductionResolver(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+
+	parent := &capsulev1beta2.GlobalTenantResource{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "shared-gtr",
+			UID:        "shared-gtr-uid",
+			Finalizers: []string{meta.ControllerFinalizer},
+		},
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "solar-prod"}}
+
+	prefix := meta.ReplicationFieldOwnerPrefix(parent.Name, "")
+	oldID1 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-1")
+	oldID2 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-2")
+
+	mapper := k8smeta.NewDefaultRESTMapper([]schema.GroupVersion{{Version: "v1"}})
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, k8smeta.RESTScopeNamespace)
+
+	globalOwnerIdx := tenantresource.FieldOwner{Obj: &capsulev1beta2.GlobalTenantResource{}}
+	localOwnerIdx := tenantresource.FieldOwner{Obj: &capsulev1beta2.TenantResource{}}
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithRESTMapper(mapper).
+		WithObjects(ns, parent).
+		WithStatusSubresource(parent).
+		WithIndex(globalOwnerIdx.Object(), globalOwnerIdx.Field(), globalOwnerIdx.Func()).
+		WithIndex(localOwnerIdx.Object(), localOwnerIdx.Field(), localOwnerIdx.Func()).
+		WithReturnManagedFields().
+		Build()
+
+	p := &Processor{
+		GatherClient:      c,
+		Mapper:            mapper,
+		ReplicationOwners: ssa.NewReplicationOwnerResolver(c, c),
+	}
+
+	delPolicy := &apiruntime.ResourceReplicationPolicy{Deletion: apiruntime.ResourceDeletionPolicyRemove}
+	seedAcc := make(Accumulator)
+	AccumulatorAdd(seedAcc, oldID1, AccumulatorObject{
+		Origin: oldID1.TenantResourceIDWithOrigin,
+		Object: makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"kept": "yes"}),
+		Policy: delPolicy,
+	})
+	AccumulatorAdd(seedAcc, oldID2, AccumulatorObject{
+		Origin: oldID2.TenantResourceIDWithOrigin,
+		Object: makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"pruned": "bye"}),
+		Policy: delPolicy,
+	})
+
+	seedProcessed := meta.ProcessedItems{}
+	opts := ProcessorOptions{
+		FieldOwnerPrefix: prefix,
+		Prune:            true,
+		Adopt:            true,
+		Force:            false,
+		PublishStatus: func(ctx context.Context, bridge meta.ProcessedItems) error {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(parent), latest); err != nil {
+				return err
+			}
+			latest.Status.ProcessedItems = append(meta.ProcessedItems(nil), bridge...)
+			return c.Status().Update(ctx, latest)
+		},
+	}
+	require.NoError(t, p.Reconcile(ctx, logr.Discard(), c, &seedProcessed, seedAcc, opts))
+	require.NoError(t, opts.PublishStatus(ctx, seedProcessed))
+
+	before := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "shared-cm"}, before))
+	before.UID = "shared-target-original-uid"
+	require.NoError(t, c.Update(ctx, before))
+	require.NoError(t, p.Reconcile(ctx, logr.Discard(), c, &seedProcessed, seedAcc, opts))
+	require.NoError(t, opts.PublishStatus(ctx, seedProcessed))
+
+	nextAcc := make(Accumulator)
+	newID0 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-0")
+	AccumulatorAdd(nextAcc, newID0, AccumulatorObject{
+		Origin: newID0.TenantResourceIDWithOrigin,
+		Object: makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"kept": "yes"}),
+		Policy: delPolicy,
+	})
+
+	require.NoError(t, p.Reconcile(ctx, logr.Discard(), c, &seedProcessed, nextAcc, opts))
+
+	after := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "shared-cm"}, after))
+	require.Equal(t, types.UID("shared-target-original-uid"), after.UID, "surviving shared target must not be deleted and recreated during prune")
+	require.Equal(t, map[string]string{"kept": "yes"}, after.Data)
+}
+
+func BenchmarkMigrateGeneratorOriginsUnchanged(b *testing.B) {
+	const count = 10000
+	for _, kind := range []string{"raw", "generator"} {
+		b.Run(kind, func(b *testing.B) {
+			processed := make(meta.ProcessedItems, count)
+			acc := make(Accumulator, count)
+			now := metav1.Now()
+			for i := range count {
+				origin := fmt.Sprintf("0/raw-%d", i)
+				if kind == "generator" {
+					origin = "0/generator-0-0"
+				}
+				id := makeGenTestID(fmt.Sprintf("ns-%d", i), "cm", "solar", origin)
+				processed[i] = meta.ObjectReferenceStatus{
+					ResourceID: id,
+					ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+						Type:      meta.ReadyCondition,
+						Status:    metav1.ConditionTrue,
+						Created:   true,
+						LastApply: now,
+					},
+				}
+				acc[id.GetKey("")] = &AccumulatorItem{Resource: id}
+			}
+			p := &Processor{}
+			opts := ProcessorOptions{FieldOwnerPrefix: "bench"}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if errs := p.migrateGeneratorOrigins(b.Context(), nil, &processed, acc, opts); errs != 0 {
+					b.Fatalf("unexpected errors: %d", errs)
+				}
+			}
+		})
 	}
 }

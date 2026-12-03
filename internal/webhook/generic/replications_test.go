@@ -32,6 +32,7 @@ import (
 	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
 	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
 	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
+	"github.com/projectcapsule/capsule/pkg/runtime/ssa"
 	"github.com/projectcapsule/capsule/pkg/runtime/indexers/tenantresource"
 )
 
@@ -597,6 +598,183 @@ func TestReplicationRecreatedProtectedTarget(t *testing.T) {
 			response = call(t.Context(), req)
 			require.NotNil(t, response, "a forged new field manager must not restore the former identity's authority")
 			require.EqualValues(t, 403, response.Result.Code)
+		})
+	}
+}
+
+
+func TestGeneratorOriginMigrationPreservesProtectedAdmissionAndScopedReconcile(t *testing.T) {
+	for _, scoped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoped=%t", scoped), func(t *testing.T) {
+			_, req := replicationAdmissionFixture(t, true, true, 1)
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+			seedParent := &capsulev1beta2.GlobalTenantResource{
+				ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", UID: "gtr-tenant-a"},
+				Status: capsulev1beta2.GlobalTenantResourceStatus{
+					TenantResourceCommonStatus: capsulev1beta2.TenantResourceCommonStatus{
+						ServiceAccount: &meta.NamespacedRFC1123ObjectReferenceWithNamespace{Name: "runner", Namespace: "tenant-a"},
+					},
+				},
+			}
+			builder := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(seedParent).
+				WithStatusSubresource(&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}).
+				WithReturnManagedFields()
+			for _, obj := range []client.Object{&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}} {
+				index := tenantresource.ProtectedItems{Obj: obj}
+				builder.WithIndex(obj, index.Field(), index.Func())
+				owner := tenantresource.FieldOwner{Obj: obj}
+				builder.WithIndex(obj, owner.Field(), owner.Func())
+			}
+			c := builder.Build()
+			parent := &capsulev1beta2.GlobalTenantResource{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: "tenant-a"}, parent))
+			require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}))
+
+			prefix := meta.ReplicationFieldOwnerPrefix(parent.Name, "")
+			legacyID := gvk.ResourceID{
+				TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+					TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+					Origin:           "0/generator-0-2",
+				},
+				Version:   "v1",
+				Kind:      "ConfigMap",
+				Namespace: "tenant-a",
+				Name:      "item",
+			}
+			legacyOwner := prefix + "/" + legacyID.FieldOwner("")
+
+			now := metav1.Now()
+			statusPolicy := &apiruntime.ResourceTemplatePolicy{
+				Creation: apiruntime.ResourceCreationPolicyOwner,
+				Protect:  new(true),
+			}
+			repPolicy := &apiruntime.ResourceReplicationPolicy{
+				Creation: apiruntime.ResourceCreationPolicyOwner,
+				Deletion: apiruntime.ResourceDeletionPolicyRemove,
+				Protect:  new(true),
+			}
+			parent.Status.ProcessedItems = meta.ProcessedItems{{
+				ResourceID: legacyID,
+				ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+					Type:      meta.ReadyCondition,
+					Status:    metav1.ConditionTrue,
+					Created:   true,
+					LastApply: now,
+					Policy:    statusPolicy,
+				},
+			}}
+			require.NoError(t, c.Status().Update(t.Context(), parent))
+
+			desired := &corev1.ConfigMap{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "item"},
+				Data:       map[string]string{"val": "initial"},
+			}
+			require.NoError(t, c.Patch(t.Context(), desired, client.Apply, client.FieldOwner(legacyOwner)))
+			require.NoError(t, c.Patch(
+				t.Context(),
+				desired,
+				client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"projectcapsule.dev/created-by":"replications","projectcapsule.dev/managed-by":"replications","protection.projectcapsule.dev/replications":"true"}}}`)),
+				client.FieldOwner(meta.ResourceControllerFieldOwnerPrefix()),
+			))
+
+			req.UserInfo.Username = "system:serviceaccount:tenant-a:runner"
+			handler := ReplicaHandler().OnUpdate(c, c, admission.NewDecoder(c.Scheme()), nil)
+			admitted := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				Patch: func(ctx context.Context, underlying client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					old := &unstructured.Unstructured{}
+					old.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+					if err := underlying.Get(ctx, client.ObjectKeyFromObject(obj), old); err != nil {
+						return err
+					}
+					var err error
+					req.OldObject.Raw, err = json.Marshal(old)
+					if err != nil {
+						return err
+					}
+					preview := fake.NewClientBuilder().WithScheme(c.Scheme()).WithReturnManagedFields().WithObjects(old).Build()
+					next := obj.DeepCopyObject().(client.Object)
+					if err := preview.Patch(ctx, next, patch, opts...); err != nil {
+						return err
+					}
+					req.Object.Raw, err = json.Marshal(next)
+					if err != nil {
+						return err
+					}
+					if response := handler(ctx, req); response != nil && !response.Allowed {
+						return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New(response.Result.Message))
+					}
+					return underlying.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			mapper := k8smeta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+			mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), k8smeta.RESTScopeNamespace)
+			p := processor.Processor{
+				GatherClient:      c,
+				Mapper:            mapper,
+				ReplicationOwners: ssa.NewReplicationOwnerResolver(c, c),
+			}
+
+			newID := gvk.ResourceID{
+				TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+					TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+					Origin:           "0/generator-0-0",
+				},
+				Version:   "v1",
+				Kind:      "ConfigMap",
+				Namespace: "tenant-a",
+				Name:      "item",
+			}
+			updatedObj := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"namespace": "tenant-a", "name": "item"},
+				"data":       map[string]any{"val": "updated-via-impersonation"},
+			}}
+			acc := processor.Accumulator{}
+			processor.AccumulatorAdd(acc, newID, processor.AccumulatorObject{
+				Origin: newID.TenantResourceIDWithOrigin,
+				Object: updatedObj,
+				Policy: repPolicy,
+			})
+			opts := processor.ProcessorOptions{
+				FieldOwnerPrefix: prefix,
+				Prune:            true,
+				Force:            false,
+				PublishStatus: func(ctx context.Context, bridge meta.ProcessedItems) error {
+					latest := &capsulev1beta2.GlobalTenantResource{}
+					if err := c.Get(ctx, client.ObjectKeyFromObject(parent), latest); err != nil {
+						return err
+					}
+					if scoped {
+						latest.Status.ProcessedItems.ReplaceScope("tenant-a", "tenant-a", bridge)
+					} else {
+						latest.Status.ProcessedItems = append(meta.ProcessedItems(nil), bridge...)
+					}
+					return c.Status().Update(ctx, latest)
+				},
+			}
+
+			if scoped {
+				scopedItems, err := p.ReconcileNamespace(t.Context(), logr.Discard(), admitted, parent.Status.ProcessedItems, acc, opts, processor.Scope{Tenant: "tenant-a", Namespace: "tenant-a"})
+				require.NoError(t, err)
+				require.Len(t, scopedItems, 1)
+				require.Equal(t, "0/generator-0-0", scopedItems[0].Origin)
+			} else {
+				items := append(meta.ProcessedItems(nil), parent.Status.ProcessedItems...)
+				require.NoError(t, p.Reconcile(t.Context(), logr.Discard(), admitted, &items, acc, opts))
+				require.Len(t, items, 1)
+				require.Equal(t, "0/generator-0-0", items[0].Origin)
+			}
+
+			actual := &corev1.ConfigMap{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "tenant-a", Name: "item"}, actual))
+			require.Equal(t, "updated-via-impersonation", actual.Data["val"])
 		})
 	}
 }
