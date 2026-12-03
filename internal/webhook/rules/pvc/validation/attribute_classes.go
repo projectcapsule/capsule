@@ -89,7 +89,7 @@ type attributeClassRules struct {
 // the claim templates the StatefulSet and ephemeral volume controllers create
 // claims from. Those controllers create the claims under their own identity, so
 // a rule for an audience can only apply to the request of the Pod or workload
-// that carries the template. Requests that apply no new class skip before
+// that carries or launches the template. Requests with no applicable class skip before
 // decoding and tenant/ruleset reads; a successful check continues the chain.
 func AttributeClassHandler(
 	cfg configuration.Configuration,
@@ -282,19 +282,17 @@ func ephemeralClasses(values []classValue, volumes []ephemeralVolume, path strin
 }
 
 // requestedClasses returns the classes a request applies: those of a claim
-// or claim template that the stored object doesn't set, unless Kubernetes
-// already applied the class to the claim. A resize, a label change or a scale
-// keeps the classes, and restoring the applied class cancels a modification,
-// so none of them applies one. A new or renamed template creates new claims,
-// so its class is checked. Pods can't change their volumes.
+// or claim template. Controller updates recheck unchanged templates because they
+// can launch new claims under a different identity. Claim resizes, Pod metadata
+// updates and restoration of an applied attribute class still skip.
 func requestedClasses(req admission.Request) ([]classValue, error) {
 	gvk := schema.GroupVersionKind{Group: req.Kind.Group, Version: req.Kind.Version, Kind: req.Kind.Kind}
-	if req.SubResource != "" || !setsAttributeClasses(gvk) || !bytes.Contains(req.Object.Raw, attributeClassKey) {
+	if req.SubResource != "" || (req.Operation != admissionv1.Create && req.Operation != admissionv1.Update) || !setsAttributeClasses(gvk) || !bytes.Contains(req.Object.Raw, attributeClassKey) {
 		return nil, nil
 	}
 
 	values, _, err := classValues(gvk, req.Object.Raw)
-	if err != nil || len(values) == 0 || req.Operation != admissionv1.Update {
+	if err != nil || len(values) == 0 || req.Operation != admissionv1.Update || recheckClaimTemplates(gvk) {
 		return values, err
 	}
 
@@ -317,6 +315,12 @@ func requestedClasses(req admission.Request) ([]classValue, error) {
 // appliesAttributeClass lets a request through when it applies a class.
 // Undecodable payloads continue, so that the handler reports them.
 func appliesAttributeClass(req admission.Request) bool {
+	if req.SubResource == "scale" {
+		up, err := claimScaleUp(req)
+
+		return up || err != nil
+	}
+
 	values, err := requestedClasses(req)
 
 	return err != nil || len(values) > 0
@@ -394,7 +398,17 @@ func (h *attributeClassRules) validate(reader client.Reader, obj *metav1.Partial
 			return nil
 		}
 
-		values, err := requestedClasses(req)
+		classRequest, conditionObject, err := claimTemplateRequest(ctx, reader, req)
+		if err != nil {
+			return handlers.ErroredResponse(err)
+		}
+
+		var eventObject client.Object = obj
+		if conditionObject != nil {
+			eventObject = conditionObject
+		}
+
+		values, err := requestedClasses(classRequest)
 		if err != nil {
 			return handlers.ErroredResponse(err)
 		}
@@ -402,7 +416,7 @@ func (h *attributeClassRules) validate(reader client.Reader, obj *metav1.Partial
 		// Conditions see the admitted object: the claim, or the Pod or workload
 		// with the claim templates.
 		enforce, err = ruleengine.FilterEnforcementConditions(ctx,
-			ruleengine.NewConditionEvaluator(h.compiler, req.AdmissionRequest), nil, enforce, hasAttributeClasses)
+			ruleengine.NewConditionEvaluator(h.compiler, req.AdmissionRequest), conditionObject, enforce, hasAttributeClasses)
 		if err != nil {
 			return ad.Deny(fmt.Sprintf("enforce: %s", err))
 		}
@@ -436,12 +450,12 @@ func (h *attributeClassRules) validate(reader client.Reader, obj *metav1.Partial
 
 		if req.DryRun == nil || !*req.DryRun {
 			for _, audit := range result.Audits {
-				recorder.LabeledEvent(obj, corev1.EventTypeNormal, events.ReasonNamespaceRuleAudit, events.ActionRuleAudit, audit.Message).
+				recorder.LabeledEvent(eventObject, corev1.EventTypeNormal, events.ReasonNamespaceRuleAudit, events.ActionRuleAudit, audit.Message).
 					WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
 			}
 
 			if blocking != nil {
-				recorder.LabeledEvent(obj, corev1.EventTypeWarning, result.Blocking.EventReason, events.ActionValidationDenied, blocking.Error()).
+				recorder.LabeledEvent(eventObject, corev1.EventTypeWarning, result.Blocking.EventReason, events.ActionValidationDenied, blocking.Error()).
 					WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
 			}
 		}

@@ -193,7 +193,7 @@ func TestPVCStorageClassDefaults(t *testing.T) {
 		namespace string
 		class     *string
 		want      *string
-		// gets counts the StorageClass reads, lists the tenant lookups.
+		// gets counts class reads; CREATE also refreshes tenants with a legacy default.
 		gets, lists int64
 	}{
 		{name: "omitted class gets the tenant default", namespace: "solar-prod", want: new("solar-gold"), lists: 1},
@@ -232,8 +232,12 @@ func TestPVCStorageClassDefaults(t *testing.T) {
 					t.Fatalf("expected storage class %q, got %v", *tc.want, got)
 				}
 
-				if gets, lists := c.gets.Load(), c.lists.Load(); gets != tc.gets || lists != tc.lists {
-					t.Fatalf("expected %d StorageClass gets and %d Tenant lists, got %d and %d", tc.gets, tc.lists, gets, lists)
+				wantGets := tc.gets
+				if operation == admissionv1.Create && (tc.namespace == "solar-prod" || tc.namespace == "solar-dev" || tc.namespace == "wind-prod") {
+					wantGets++
+				}
+				if gets, lists := c.gets.Load(), c.lists.Load(); gets != wantGets || lists != tc.lists {
+					t.Fatalf("expected %d gets and %d indexed Tenant lists, got %d and %d", wantGets, tc.lists, gets, lists)
 				}
 			})
 		}

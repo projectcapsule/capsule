@@ -33,7 +33,8 @@ import (
 
 // StorageClassHandler validates claims and embedded claim templates under the
 // originating request identity. It also checks native nil-to-name defaulting,
-// while metadata, status, resize and deletion skip before tenant/ruleset reads.
+// while unchanged claim/Pod references, status, resize and deletion skip before
+// tenant/ruleset reads.
 func StorageClassHandler(cfg configuration.Configuration, regex *cache.RegexCache, selectors *cache.LabelSelectorCache, compiler ruleengine.ConditionCompiler) handlers.Handler {
 	if regex == nil {
 		regex = cache.NewRegexCache()
@@ -44,6 +45,12 @@ func StorageClassHandler(cfg configuration.Configuration, regex *cache.RegexCach
 	}
 
 	return handlers.MatchingRequest(func(req admission.Request) bool {
+		if req.SubResource == "scale" {
+			up, err := claimScaleUp(req)
+
+			return up || err != nil
+		}
+
 		refs, err := requestedStorageClasses(req)
 
 		return err != nil || len(refs) > 0
@@ -143,7 +150,7 @@ func requestedStorageClasses(req admission.Request) ([]classValue, error) {
 	}
 
 	values, err := storageClassValues(gvk, req.Object.Raw)
-	if err != nil || req.Operation != admissionv1.Update || len(values) == 0 {
+	if err != nil || req.Operation != admissionv1.Update || len(values) == 0 || recheckClaimTemplates(gvk) {
 		return values, err
 	}
 
@@ -185,7 +192,17 @@ func (h *storageClassRules) validate(reader client.Reader, obj *metav1.PartialOb
 			return nil
 		}
 
-		enforce, err := ruleengine.FilterEnforcementConditions(ctx, ruleengine.NewConditionEvaluator(h.compiler, req.AdmissionRequest), nil, ruleengine.EnforceBodiesFromNamespaceRules(bodies), func(body *rules.NamespaceRuleEnforceBody) bool { return len(body.Storage.Classes.Storage) > 0 })
+		classRequest, conditionObject, err := claimTemplateRequest(ctx, reader, req)
+		if err != nil {
+			return handlers.ErroredResponse(err)
+		}
+
+		var eventObject client.Object = obj
+		if conditionObject != nil {
+			eventObject = conditionObject
+		}
+
+		enforce, err := ruleengine.FilterEnforcementConditions(ctx, ruleengine.NewConditionEvaluator(h.compiler, req.AdmissionRequest), conditionObject, all, func(body *rules.NamespaceRuleEnforceBody) bool { return len(body.Storage.Classes.Storage) > 0 })
 		if err != nil {
 			return ad.Deny(fmt.Sprintf("enforce: %s", err))
 		}
@@ -194,7 +211,7 @@ func (h *storageClassRules) validate(reader client.Reader, obj *metav1.PartialOb
 			return nil
 		}
 
-		refs, err := requestedStorageClasses(req)
+		refs, err := requestedStorageClasses(classRequest)
 		if err != nil {
 			return handlers.ErroredResponse(err)
 		}
@@ -217,11 +234,11 @@ func (h *storageClassRules) validate(reader client.Reader, obj *metav1.PartialOb
 			}
 
 			for _, audit := range result.Audits {
-				requestRecorder.LabeledEvent(obj, corev1.EventTypeNormal, events.ReasonNamespaceRuleAudit, events.ActionRuleAudit, audit.Message).WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
+				requestRecorder.LabeledEvent(eventObject, corev1.EventTypeNormal, events.ReasonNamespaceRuleAudit, events.ActionRuleAudit, audit.Message).WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
 			}
 
 			if blocked := result.BlockingError(); blocked != nil {
-				requestRecorder.LabeledEvent(obj, corev1.EventTypeWarning, result.Blocking.EventReason, events.ActionValidationDenied, blocked.Error()).WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
+				requestRecorder.LabeledEvent(eventObject, corev1.EventTypeWarning, result.Blocking.EventReason, events.ActionValidationDenied, blocked.Error()).WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
 
 				return ad.Deny(blocked.Error())
 			}

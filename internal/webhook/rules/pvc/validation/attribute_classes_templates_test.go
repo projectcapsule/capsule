@@ -258,20 +258,20 @@ func TestVolumeAttributesClassTemplateUpdates(t *testing.T) {
 			denied: notAllowedAt("bronze", ephemeralClassPath("Deployment", 0, "scratch")),
 		},
 		{name: "changing a template to an allowed class", old: deployment(ephemeralClaim("scratch", new("bronze"))), obj: deployment(ephemeralClaim("scratch", new("silver")))},
-		{name: "a rollout keeps a class the rules no longer allow", old: deployment(ephemeralClaim("scratch", new("bronze"))), obj: image(deployment(ephemeralClaim("scratch", new("bronze")))), skipped: true},
-		{name: "removing a template", old: deployment(ephemeralClaim("scratch", new("bronze")), ephemeralClaim("cache", new("silver"))), obj: deployment(ephemeralClaim("cache", new("silver"))), skipped: true},
+		{name: "a rollout keeps a class the rules no longer allow", old: deployment(ephemeralClaim("scratch", new("bronze"))), obj: image(deployment(ephemeralClaim("scratch", new("bronze")))), denied: notAllowedAt("bronze", ephemeralClassPath("Deployment", 0, "scratch"))},
+		{name: "removing a template", old: deployment(ephemeralClaim("scratch", new("bronze")), ephemeralClaim("cache", new("silver"))), obj: deployment(ephemeralClaim("cache", new("silver")))},
 		{
 			// Another template creates other claims, even with a class one already sets.
 			name: "another template with a class the rules no longer allow",
 			old:  deployment(ephemeralClaim("scratch", new("bronze"))), obj: deployment(ephemeralClaim("scratch", new("bronze")), ephemeralClaim("cache", new("bronze"))),
-			denied: notAllowedAt("bronze", ephemeralClassPath("Deployment", 1, "cache")),
+			denied: notAllowedAt("bronze", ephemeralClassPath("Deployment", 0, "scratch")),
 		},
 		{
 			name: "renaming a template with a class the rules no longer allow",
 			old:  deployment(ephemeralClaim("scratch", new("bronze"))), obj: deployment(ephemeralClaim("cache", new("bronze"))),
 			denied: notAllowedAt("bronze", ephemeralClassPath("Deployment", 0, "cache")),
 		},
-		{name: "a scale keeps the claim templates", old: statefulSet("tenant-a", data), obj: scaled(statefulSet("tenant-a", data)), skipped: true},
+		{name: "a scale keeps the claim templates", old: statefulSet("tenant-a", data), obj: scaled(statefulSet("tenant-a", data)), denied: notAllowedAt("bronze", "spec.volumeClaimTemplates[0](data).spec.volumeAttributesClassName")},
 		{name: "a Pod update keeps the volumes", old: workload("Pod", "tenant-a", ephemeralClaim("scratch", new("bronze"))), obj: labeled(workload("Pod", "tenant-a", ephemeralClaim("scratch", new("bronze")))), skipped: true},
 		{
 			name: "a new class in a CronJob template",
@@ -307,8 +307,8 @@ func TestVolumeAttributesClassTemplateUpdates(t *testing.T) {
 
 	t.Run("an undecodable stored object is a server error", func(t *testing.T) {
 		cl, decoder := singleClassProfile(t, allowClasses())
-		req := objectRequest(t, deployment(ephemeralClaim("scratch", new("bronze"))), deployment())
-		req.OldObject.Raw = []byte(`{"spec":{"template":[]}}`)
+		req := objectRequest(t, workload("Pod", "tenant-a", ephemeralClaim("scratch", new("bronze"))), workload("Pod", "tenant-a"))
+		req.OldObject.Raw = []byte(`{"spec":{"volumes":{}}}`)
 		response := admitClaim(t.Context(), cl, decoder, newRecorder(), req)
 		require.NotNil(t, response)
 		require.False(t, response.Allowed)

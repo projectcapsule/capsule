@@ -175,6 +175,20 @@ func TestVolumeAccessAdmission(t *testing.T) {
 		{name: "no feature no rules lookup", change: func(f *volumeFixture) { f.tenant.Spec.Rules = nil }, want: "missing the Tenant label"},
 		{name: "rules lookup failure", change: func(f *volumeFixture) { f.failKind = "*v1beta2.RuleStatus" }, want: "injected read failure", statusReads: 1},
 		{name: "missing rules status fallback", change: func(f *volumeFixture) { f.omitStatus = true }, statusReads: 1},
+		{name: "pending rules status fallback", change: func(f *volumeFixture) {
+			f.status.Generation = 2
+			f.status.Status.Rules = nil
+		}, statusReads: 1},
+		{name: "stale allow cannot bypass the current deny", change: func(f *volumeFixture) {
+			f.status.Generation = 2
+			f.status.Status.ObservedGeneration = 1
+			f.status.Status.Rules = []*rules.NamespaceRuleBodyNamespace{f.body.DeepCopy()}
+			f.body.Enforce.Action = rules.ActionTypeDeny
+		}, want: "missing the Tenant label", statusReads: 1},
+		{name: "stale status respects current namespace selection", change: func(f *volumeFixture) {
+			f.status.Generation = 2
+			f.ns.Labels["profile"] = "ordinary"
+		}, want: "missing the Tenant label", statusReads: 1},
 		{name: "fallback nonselected namespace", change: func(f *volumeFixture) { f.omitStatus = true; f.ns.Labels["profile"] = "ordinary" }, want: "missing the Tenant label", statusReads: 1},
 		{name: "PV not found", change: func(f *volumeFixture) { f.omitPV = true }, want: "not yet existing PV"},
 		{name: "PV read error", change: func(f *volumeFixture) { f.failKind = "*v1.PersistentVolume" }, want: "injected read failure"},

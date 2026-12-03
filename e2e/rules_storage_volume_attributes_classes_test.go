@@ -169,19 +169,6 @@ var _ = Describe("VolumeAttributesClass rules", Label("tenant", "rules", "storag
 			podEphemeralPath  = "spec.volumes[0](scratch).ephemeral.volumeClaimTemplate.spec.volumeAttributesClassName"
 			templatePath      = "spec.template.spec.volumes[0](scratch).ephemeral.volumeClaimTemplate.spec.volumeAttributesClassName"
 		)
-		// failedCreates returns the claim creations the StatefulSet controller
-		// reported as failed.
-		failedCreates := func(g Gomega, ns *corev1.Namespace, name string) []string {
-			list := &corev1.EventList{}
-			g.Expect(k8sClient.List(ctx, list, client.InNamespace(ns.Name))).To(Succeed())
-			messages := make([]string, 0, len(list.Items))
-			for _, event := range list.Items {
-				if event.InvolvedObject.Kind == "StatefulSet" && event.InvolvedObject.Name == name && event.Reason == "FailedCreate" {
-					messages = append(messages, event.Message)
-				}
-			}
-			return messages
-		}
 		ephemeralSpec := func(class string) corev1.PodSpec {
 			return corev1.PodSpec{
 				SecurityContext: nobodyPodSecurityContext(),
@@ -380,17 +367,22 @@ var _ = Describe("VolumeAttributesClass rules", Label("tenant", "rules", "storag
 		Expect(current().Labels).To(HaveKeyWithValue("retention", "weekly"))
 		Expect(current().Spec.VolumeAttributesClassName).To(Equal(new(className("gold"))))
 
-		By("scaling a StatefulSet whose template the rules no longer allow, whose new claims are then rejected")
-		Eventually(func() error {
+		By("rejecting a StatefulSet scale-up whose unchanged claim template is no longer allowed")
+		Eventually(func(g Gomega) {
 			obj := &appsv1.StatefulSet{}
-			if err := ownerA.Get(ctx, client.ObjectKey{Namespace: restricted.Name, Name: "scaled"}, obj); err != nil {
-				return err
-			}
+			g.Expect(ownerA.Get(ctx, client.ObjectKey{Namespace: restricted.Name, Name: "scaled"}, obj)).To(Succeed())
 			obj.Spec.Replicas = new(int32(1))
-			return ownerA.Update(ctx, obj)
+			err := ownerA.Update(ctx, obj)
+			if err == nil {
+				Fail("a forbidden StatefulSet scale-up succeeded")
+			}
+			g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+			g.Expect(err.Error()).To(ContainSubstring(notAllowedAt("gold", claimTemplatePath)))
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		Eventually(func(g Gomega) {
-			g.Expect(failedCreates(g, restricted, "scaled")).To(ContainElement(ContainSubstring(notAllowed("gold"))))
+			obj := &appsv1.StatefulSet{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: restricted.Name, Name: "scaled"}, obj)).To(Succeed())
+			g.Expect(obj.Spec.Replicas).To(Equal(new(int32(0))))
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: restricted.Name, Name: "data-scaled-0"}, &corev1.PersistentVolumeClaim{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the StatefulSet controller created a forbidden claim: %v", err)

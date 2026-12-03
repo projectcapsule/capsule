@@ -113,9 +113,23 @@ func hasStorageRules(ctx context.Context, req admission.Request, c client.Client
 		return false, nil
 	}
 
+	// A cached Tenant can predate a newly configured namespace profile. Resolve
+	// ownership and rules through the authoritative reader before deciding that
+	// the legacy default is applicable.
+	reader := utils.NewRequestCachingReader(options.reader)
+
+	current := &capsulev1beta2.Tenant{}
+	if err := reader.Get(ctx, types.NamespacedName{Name: tnt.Name}, current); err != nil {
+		return false, err
+	}
+
+	if current.UID != tnt.UID {
+		return false, fmt.Errorf("namespace tenant ownership changed during StorageClass defaulting")
+	}
+
 	relevant := false
 
-	for _, body := range tnt.Spec.Rules {
+	for _, body := range current.Spec.Rules {
 		if body == nil || body.NamespaceRuleBodyNamespace == nil {
 			continue
 		}
@@ -128,8 +142,6 @@ func hasStorageRules(ctx context.Context, req admission.Request, c client.Client
 	if !relevant {
 		return false, nil
 	}
-
-	reader := utils.NewRequestCachingReader(options.reader)
 
 	namespace := &corev1.Namespace{}
 
