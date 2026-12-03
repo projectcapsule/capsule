@@ -586,7 +586,9 @@ func (r *NamespaceTrigger) gatherNamespacedResources(
 			continue
 		}
 
-		opts.Iterator = NewCollectorIteratorOptions(&tnt, source, resource)
+		if len(resource.NamespacedItems) > 0 {
+			opts.Iterator = NewCollectorIteratorOptions(&tnt, source, resource)
+		}
 
 		sources, err := r.collector.CollectNamespacedItems(ctx, c, opts, resource, source, tnt)
 		if err != nil {

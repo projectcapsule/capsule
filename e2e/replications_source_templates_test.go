@@ -99,7 +99,7 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 			return actor.Update(ctx, fresh)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 	}
-	selected := template.ResourceReference{APIVersion: "v1", Kind: "Secret", Namespace: "{{namespace}}", Selector: &metav1.LabelSelector{
+	selected := template.ResourceReference{APIVersion: "v1", Kind: "Secret", Namespace: "{{namespace}}", Optional: true, Selector: &metav1.LabelSelector{
 		MatchLabels:      map[string]string{"{{tenant.name}}/source": "{{namespace}}"},
 		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "{{tenant.name}}/source", Operator: metav1.LabelSelectorOpIn, Values: []string{"{{namespace}}"}}},
 	}}
@@ -131,7 +131,7 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 			ready := fresh.Status.Conditions.GetConditionByType(meta.ReadyCondition)
 			g.Expect(ready).NotTo(BeNil())
 			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(ready.ObservedGeneration).To(Equal(fresh.Generation))
+			g.Expect(fresh.Status.ObservedGeneration).To(Equal(fresh.Generation))
 			g.Expect(ready.Message).To(ContainSubstring(invalid.reason))
 			if invalid.reference.Kind == "Secret" {
 				g.Expect(ready.Message).To(ContainSubstring(foreign.Name))

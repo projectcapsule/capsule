@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	mockclient "github.com/projectcapsule/capsule/internal/mocks/client"
@@ -72,6 +73,7 @@ func BenchmarkTenantResourceSourceTemplates(b *testing.B) {
 		for _, count := range []int{1, 2} {
 			for _, mode := range []string{"named", "selector", "denied"} {
 				b.Run(fmt.Sprintf("bootstrap=%t/tenants=%d/%s", scoped, count, mode), func(b *testing.B) {
+					ctx := ctrllog.IntoContext(b.Context(), logr.Discard())
 					c, collector, tenants := tenantResourceTemplateFixture(b)
 					calls := &mockclient.CallCounter{}
 					sources := interceptor.NewClient(c, calls.Interceptors())
@@ -100,9 +102,9 @@ func BenchmarkTenantResourceSourceTemplates(b *testing.B) {
 							var err error
 							if scoped {
 								target := &corev1.Namespace{Name: tnt.Name + "-target", Labels: map[string]string{meta.TenantLabel: tnt.Name, "profile": "target"}}
-								err = bootstrap.gatherNamespacedResources(b.Context(), sources, logr.Discard(), parents[i], tnt, target, acc)
+								err = bootstrap.gatherNamespacedResources(ctx, sources, logr.Discard(), parents[i], tnt, target, acc)
 							} else {
-								err = full.gatherResources(b.Context(), sources, logr.Discard(), parents[i], tnt, acc)
+								err = full.gatherResources(ctx, sources, logr.Discard(), parents[i], tnt, acc)
 							}
 							if mode == "denied" {
 								if err == nil || !strings.Contains(err.Error(), "cross-namespace selection is not allowed") || len(acc) != 0 {
@@ -128,7 +130,9 @@ func TestTenantResourceSourceTemplates(t *testing.T) {
 				reference tpl.ResourceReference
 				wantError string
 				readError bool
+				rawOnly   bool
 			}{
+				{name: "raw items without source references", rawOnly: true},
 				{name: "tenant namespace and name", reference: tpl.ResourceReference{APIVersion: "v1", Kind: "ConfigMap", Namespace: "{{tenant.name}}-sources", Name: "{{tenant.name}}-config"}},
 				{name: "parent namespace", reference: tpl.ResourceReference{APIVersion: "v1", Kind: "ConfigMap", Namespace: "{{namespace}}", Name: "{{tenant.name}}-config"}},
 				{name: "default parent namespace", reference: tpl.ResourceReference{APIVersion: "v1", Kind: "ConfigMap", Name: "{{tenant.name}}-config"}},
@@ -173,6 +177,10 @@ func TestTenantResourceSourceTemplates(t *testing.T) {
 								AdditionalMetadata: &api.AdditionalMetadataSpec{Annotations: map[string]string{"target": "{{namespace}}", "tenant": "{{tenant.name}}"}},
 							}}},
 						}}
+						if test.rawOnly {
+							parent.Spec.Resources[0].NamespacedItems = nil
+							parent.Spec.Resources[0].RawItems = []capsulev1beta2.RawExtension{{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"{{tenant.name}}-config"},"data":{"tenant":"{{tenant.name}}"}}`)}}
+						}
 						original := parent.DeepCopy()
 						acc := processor.Accumulator{}
 						var err error
@@ -210,7 +218,11 @@ func TestTenantResourceSourceTemplates(t *testing.T) {
 							require.Equal(t, map[string]string{"target": tnt.Name + "-target", "tenant": tnt.Name}, object.GetAnnotations())
 							require.Equal(t, tnt.Name, object.Object["data"].(map[string]any)["tenant"])
 						}
-						require.Equal(t, 1, reads)
+						if test.rawOnly {
+							require.Zero(t, reads)
+						} else {
+							require.Equal(t, 1, reads)
+						}
 					}
 				})
 			}
