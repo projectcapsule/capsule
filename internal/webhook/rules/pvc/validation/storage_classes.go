@@ -150,7 +150,12 @@ func requestedStorageClasses(req admission.Request) ([]classValue, error) {
 	}
 
 	values, err := storageClassValues(gvk, req.Object.Raw)
-	if err != nil || req.Operation != admissionv1.Update || len(values) == 0 || recheckClaimTemplates(gvk) {
+	if err != nil || req.Operation != admissionv1.Update || len(values) == 0 {
+		return values, err
+	}
+
+	recheck, err := recheckClaimTemplates(gvk, req)
+	if err != nil || recheck {
 		return values, err
 	}
 

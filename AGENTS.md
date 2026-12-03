@@ -580,6 +580,22 @@ assessments, findings addressed, validation evidence, and remaining risks or
 limitations. Disclose blocked checks and unresolved findings explicitly; do not
 declare the change fully validated while required evidence is missing.
 
+## Replying to Copilot reviews
+
+When the user asks to assess or address a GitHub Copilot review, agents may reply
+directly in the relevant pull-request review threads without separate confirmation
+when authenticated `gh` access is available and the pull request originates from
+the authenticated user's fork of this repository.
+
+- Before posting, verify the authenticated login with `gh api user` and inspect
+  the pull request's head repository, owner, fork status, and branch. Confirm that
+  they match the local work being reviewed.
+- Keep replies within the user's requested scope. Explain whether a finding is
+  accepted, fixed, deferred, or declined, with concise code or validation evidence.
+  Link relevant commits or checks when available and identify unrun checks.
+- Reply in the existing finding's thread and avoid duplicate comments. Update an
+  existing agent reply when the assessment or implementation changes.
+
 ## Generated files, charts, and completion
 
 - Edit API source and Kubebuilder markers, then regenerate. Do not hand-edit

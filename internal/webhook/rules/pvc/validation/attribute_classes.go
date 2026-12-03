@@ -292,7 +292,12 @@ func requestedClasses(req admission.Request) ([]classValue, error) {
 	}
 
 	values, _, err := classValues(gvk, req.Object.Raw)
-	if err != nil || len(values) == 0 || req.Operation != admissionv1.Update || recheckClaimTemplates(gvk) {
+	if err != nil || len(values) == 0 || req.Operation != admissionv1.Update {
+		return values, err
+	}
+
+	recheck, err := recheckClaimTemplates(gvk, req)
+	if err != nil || recheck {
 		return values, err
 	}
 
