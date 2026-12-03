@@ -571,7 +571,7 @@ func (r *NamespaceTrigger) gatherNamespacedResources(
 		ValidatorNamespaces:          tpl.NewNamespaceValidator(false, allowed),
 	}
 
-	// The sources of a TenantResource always live in the Namespace it is deployed in.
+	// References without a namespace default to the TenantResource's namespace.
 	source := &corev1.Namespace{
 		Name: tntResource.GetNamespace(),
 	}
@@ -585,6 +585,8 @@ func (r *NamespaceTrigger) gatherNamespacedResources(
 		if !targeted {
 			continue
 		}
+
+		opts.Iterator = NewCollectorIteratorOptions(&tnt, source, resource)
 
 		sources, err := r.collector.CollectNamespacedItems(ctx, c, opts, resource, source, tnt)
 		if err != nil {
