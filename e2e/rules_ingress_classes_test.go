@@ -317,8 +317,8 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 			if err := k8sClient.Get(f.ctx, client.ObjectKeyFromObject(f.tenants[0]), latest); err != nil {
 				return err
 			}
-			latest.Spec.IngressOptions.AllowedClasses = &api.DefaultAllowedListSpec{Exact: []string{latest.Name + "-edge", latest.Name + "-forced"}}
-			latest.Spec.GatewayOptions.AllowedClasses = &api.DefaultAllowedListSpec{Exact: []string{latest.Name + "-edge", latest.Name + "-forced"}}
+			latest.Spec.IngressOptions.AllowedClasses = &api.DefaultAllowedListSpec{Default: latest.Name + "-forced", Exact: []string{latest.Name + "-edge", latest.Name + "-forced"}}
+			latest.Spec.GatewayOptions.AllowedClasses = &api.DefaultAllowedListSpec{Default: latest.Name + "-forced", Exact: []string{latest.Name + "-edge", latest.Name + "-forced"}}
 			return k8sClient.Update(f.ctx, latest)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		a, other, b := f.namespace(0, "private"), f.namespace(0, "other"), f.namespace(1, "private")
@@ -329,7 +329,25 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 		for _, kind := range []rules.IngressType{rules.IngressTypeIngress, rules.IngressTypeGateway} {
 			obj := f.create(0, kind, a, "")
 			Expect(ingressProfileClass(obj)).To(Equal(f.tenants[0].Name + "-edge"))
+			Eventually(func() error {
+				current := obj.DeepCopy()
+				if err := f.actors[0].Get(f.ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+					return err
+				}
+				field := "ingressClassName"
+				if kind == rules.IngressTypeGateway {
+					field = "gatewayClassName"
+				}
+				unstructured.RemoveNestedField(current.Object, "spec", field)
+				return f.actors[0].Update(f.ctx, current)
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			Eventually(func(g Gomega) {
+				current := obj.DeepCopy()
+				g.Expect(k8sClient.Get(f.ctx, client.ObjectKeyFromObject(obj), current)).To(Succeed())
+				g.Expect(ingressProfileClass(current)).To(Equal(f.tenants[0].Name + "-edge"))
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 			created = append(created, obj)
+			Expect(ingressProfileClass(f.create(0, kind, other, ""))).To(Equal(f.tenants[0].Name + "-forced"))
 			f.deny(0, ingressProfileObject(kind, a.Name, "legacy-"+rand.String(6), f.tenants[0].Name+"-public"), "forbidden")
 			cross := ingressProfileObject(kind, b.Name, "cross-"+rand.String(6), f.tenants[1].Name+"-edge")
 			Expect(apierrors.IsForbidden(f.actors[0].Create(f.ctx, cross))).To(BeTrue())

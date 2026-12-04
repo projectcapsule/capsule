@@ -26,6 +26,7 @@ func mutatePodDefaults(
 	c client.Client,
 	decoder admission.Decoder,
 	namespace string,
+	options ...classRuleOptions,
 ) *admission.Response {
 	var pod corev1.Pod
 	if err := decoder.Decode(req, &pod); err != nil {
@@ -41,14 +42,36 @@ func mutatePodDefaults(
 		return nil
 	}
 
+	priority, runtime := tnt.Spec.PriorityClasses, tnt.Spec.RuntimeClasses
+	// Legacy RuntimeClass defaults cannot change an explicit reference,
+	// including an explicit empty string. Such a reference needs no profile read.
+	if pod.Spec.RuntimeClassName != nil {
+		runtime = nil
+	}
+
+	if len(options) > 0 && ((priority != nil && priority.Default != "") || (runtime != nil && runtime.Default != "")) {
+		profile, err := classRules(ctx, req, c, pod.Namespace, tnt, options[0])
+		if err != nil {
+			return ad.ErroredResponse(err)
+		}
+
+		if profile.priority {
+			priority = nil
+		}
+
+		if profile.runtime {
+			runtime = nil
+		}
+	}
+
 	var err error
 
-	pcMutated, pcErr := handlePriorityClassDefault(ctx, c, tnt.Spec.PriorityClasses, &pod)
+	pcMutated, pcErr := handlePriorityClassDefault(ctx, c, priority, &pod)
 	if pcErr != nil {
 		return ad.ErroredResponse(pcErr)
 	}
 
-	rcMutated := handleRuntimeClassDefault(tnt.Spec.RuntimeClasses, &pod)
+	rcMutated := handleRuntimeClassDefault(runtime, &pod)
 	if !rcMutated && !pcMutated {
 		return nil
 	}

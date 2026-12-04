@@ -10,10 +10,14 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	nodev1 "k8s.io/api/node/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -29,16 +33,26 @@ import (
 // rule's audience is therefore its only enforcement point, and every update
 // that can create Pods — a replica bump, a rollout, a scale subresource write —
 // must be judged even when the template class is unchanged.
-var _ = Describe("RuntimeClass template scale enforcement", Label("tenant", "rules", "workloads", "runtimeclass", "runtime-class-rules"), func() {
-	It("enforces audience-scoped class rules on updates that create Pods", func() {
+var _ = Describe("Workload class template scale enforcement", Label("tenant", "rules", "workloads", "runtimeclass", "priorityclass", "runtime-class-rules", "priority-class-rules"), func() {
+	DescribeTable("enforces audience-scoped class rules on updates that create Pods", func(family string) {
 		ctx := context.Background()
-		prefix := "e2e-rc-scale-" + rand.String(8)
+		prefix := "e2e-class-scale-" + rand.String(8)
 		forbidden, allowed := prefix+"-forbidden", prefix+"-allowed"
 
 		for _, name := range []string{forbidden, allowed} {
-			class := &nodev1.RuntimeClass{Name: name, Labels: map[string]string{"env": "e2e"}, Handler: "e2e-runtime-class"}
+			var class client.Object = &nodev1.RuntimeClass{Name: name, Labels: map[string]string{"env": "e2e"}, Handler: "e2e-runtime-class"}
+			if family == "priority" {
+				class = &schedulingv1.PriorityClass{Name: name, Labels: map[string]string{"env": "e2e"}, Value: 100}
+			}
 			Expect(k8sClient.Create(ctx, class)).To(Succeed())
 			DeferCleanup(DeleteInBackground, class)
+		}
+
+		classes := rules.WorkloadClassEnforcement{Runtime: []rules.ClassMatch{{Exact: []string{forbidden}}}}
+		reason := events.ReasonForbiddenRuntimeClass
+		if family == "priority" {
+			classes = rules.WorkloadClassEnforcement{Priority: []rules.ClassMatch{{Exact: []string{forbidden}}}}
+			reason = events.ReasonForbiddenPriorityClass
 		}
 
 		// The rule is scoped to the tenant owners: an administrator stays free
@@ -48,10 +62,11 @@ var _ = Describe("RuntimeClass template scale enforcement", Label("tenant", "rul
 			Rules: []*rules.NamespaceRuleBodyTenant{{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{
 				Audience: []rules.Audience{{Kind: rules.AudienceKindCustom, Name: string(rules.CustomAudienceTenantOwner)}},
 				Enforce: &rules.NamespaceRuleEnforceBody{
-					Action: rules.ActionTypeDeny,
+					Action:     rules.ActionTypeDeny,
+					Conditions: []rules.AdmissionCondition{{Expression: "!has(request.subResource) || request.subResource != 'scale' || object.spec.replicas > 0"}},
 					Workloads: rules.NamespaceRuleEnforceWorkloadsBody{
-						Targets: []rules.WorkloadValidationTarget{rules.ValidateDeployment},
-						Classes: rules.WorkloadClassEnforcement{Runtime: []rules.ClassMatch{{Exact: []string{forbidden}}}},
+						Targets: []rules.WorkloadValidationTarget{rules.ValidateDeployment, rules.ValidateJob, rules.ValidateCronJob},
+						Classes: classes,
 					},
 				},
 			}}},
@@ -86,7 +101,11 @@ var _ = Describe("RuntimeClass template scale enforcement", Label("tenant", "rul
 		deployment := func(namespace, name, class string) *appsv1.Deployment {
 			dep := MakeDeployment(namespace, name, 0, map[string]string{"env": "e2e"}, "")
 			dep.Labels = map[string]string{"env": "e2e"}
-			dep.Spec.Template.Spec.RuntimeClassName = &class
+			if family == "priority" {
+				dep.Spec.Template.Spec.PriorityClassName = class
+			} else {
+				dep.Spec.Template.Spec.RuntimeClassName = &class
+			}
 
 			return dep
 		}
@@ -174,7 +193,7 @@ var _ = Describe("RuntimeClass template scale enforcement", Label("tenant", "rul
 				}
 			}
 
-			g.Expect(reasons).To(ContainElement(events.ReasonForbiddenRuntimeClass))
+			g.Expect(reasons).To(ContainElement(reason))
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 
 		By("keeping the administrator outside the rule's audience")
@@ -184,6 +203,30 @@ var _ = Describe("RuntimeClass template scale enforcement", Label("tenant", "rul
 		By("letting the owner scale the forbidden workload down: that creates no Pods")
 		scaleTo(ownerA, grandfathered, 0)
 		assertReplicas(grandfathered, 0)
+
+		By("letting the owner stop a forbidden workload through the main resource")
+		scaleTo(k8sClient, grandfathered, 1)
+		Eventually(func(g Gomega) {
+			current := &appsv1.Deployment{}
+			g.Expect(ownerA.Get(ctx, client.ObjectKeyFromObject(grandfathered), current)).To(Succeed())
+			current.Spec.Replicas = new(int32(0))
+			g.Expect(ownerA.Update(ctx, current)).To(Succeed())
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		assertReplicas(grandfathered, 0)
+		By("rejecting a stop that also edits the template")
+		scaleTo(k8sClient, grandfathered, 1)
+		Eventually(func(g Gomega) {
+			current := &appsv1.Deployment{}
+			g.Expect(ownerA.Get(ctx, client.ObjectKeyFromObject(grandfathered), current)).To(Succeed())
+			current.Spec.Replicas = new(int32(0))
+			current.Spec.Template.Labels["revision"] = "blocked"
+			err := ownerA.Update(ctx, current)
+			if err == nil {
+				Fail("a forbidden template edit succeeded while stopping")
+			}
+			g.Expect(err).To(MatchError(ContainSubstring("is denied by namespace rule")))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		assertReplicas(grandfathered, 1)
 
 		By("letting the owner run and scale a workload with an admitted class")
 		own := deployment(nsA.Name, "owned", allowed)
@@ -197,10 +240,68 @@ var _ = Describe("RuntimeClass template scale enforcement", Label("tenant", "rul
 		scaleTo(ownerA, own, 2)
 		assertReplicas(own, 2)
 
+		By("allowing suspension while rejecting resumption or simultaneous spec edits")
+		for _, kind := range []string{"Job", "CronJob"} {
+			template := deployment(nsA.Name, "unused", forbidden).Spec.Template
+			template.Spec.RestartPolicy = corev1.RestartPolicyNever
+			spec := batchv1.JobSpec{Suspend: new(false), Template: template}
+			metadata := metav1.ObjectMeta{Name: "shutdown-" + rand.String(5), Namespace: nsA.Name, Labels: map[string]string{"env": "e2e"}}
+			var typed client.Object = &batchv1.Job{APIVersion: "batch/v1", Kind: "Job", ObjectMeta: metadata, Spec: spec}
+			if kind == "CronJob" {
+				spec.Suspend = nil
+				typed = &batchv1.CronJob{APIVersion: "batch/v1", Kind: "CronJob", ObjectMeta: metadata, Spec: batchv1.CronJobSpec{Schedule: "0 0 1 1 *", Suspend: new(false), JobTemplate: batchv1.JobTemplateSpec{Spec: spec}}}
+			}
+			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(typed)
+			Expect(err).NotTo(HaveOccurred())
+			obj := &unstructured.Unstructured{Object: raw}
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			update := func(actor client.Client, suspend, edit bool, denied bool) {
+				Eventually(func(g Gomega) {
+					current := &unstructured.Unstructured{}
+					current.SetGroupVersionKind(obj.GroupVersionKind())
+					g.Expect(actor.Get(ctx, client.ObjectKeyFromObject(obj), current)).To(Succeed())
+					g.Expect(unstructured.SetNestedField(current.Object, suspend, "spec", "suspend")).To(Succeed())
+					if edit {
+						if kind == "CronJob" {
+							g.Expect(unstructured.SetNestedField(current.Object, "1 0 1 1 *", "spec", "schedule")).To(Succeed())
+						} else {
+							g.Expect(unstructured.SetNestedField(current.Object, int64(2), "spec", "parallelism")).To(Succeed())
+						}
+					}
+					err := actor.Update(ctx, current)
+					if denied {
+						if err == nil {
+							Fail("a forbidden resume or spec edit succeeded")
+						}
+						g.Expect(err).To(MatchError(ContainSubstring("is denied by namespace rule")))
+					} else {
+						g.Expect(err).To(Succeed())
+					}
+				}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			}
+			assertSuspended := func(want bool) {
+				Eventually(func(g Gomega) {
+					stored := &unstructured.Unstructured{}
+					stored.SetGroupVersionKind(obj.GroupVersionKind())
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), stored)).To(Succeed())
+					value, _, err := unstructured.NestedBool(stored.Object, "spec", "suspend")
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(value).To(Equal(want))
+				}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			}
+			update(ownerA, true, false, false)
+			assertSuspended(true)
+			update(ownerA, false, false, true)
+			assertSuspended(true)
+			update(k8sClient, false, false, false)
+			update(ownerA, true, true, true)
+			assertSuspended(false)
+		}
+
 		By("isolating another tenant from these rules")
 		unrelated := deployment(nsB.Name, "unrelated", forbidden)
 		Eventually(func() error { return ownerB.Create(ctx, unrelated) }, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		scaleTo(ownerB, unrelated, 1)
 		assertReplicas(unrelated, 1)
-	})
+	}, Entry("RuntimeClass", "runtime"), Entry("PriorityClass", "priority"))
 })

@@ -25,6 +25,7 @@ func mutateGatewayDefaults(
 	c client.Client,
 	decoder admission.Decoder,
 	namespce string,
+	options ...classRuleOptions,
 ) *admission.Response {
 	gatewayObj := &gatewayv1.Gateway{}
 	if err := decoder.Decode(req, gatewayObj); err != nil {
@@ -46,6 +47,17 @@ func mutateGatewayDefaults(
 
 	if allowed == nil || allowed.Default == "" {
 		return nil
+	}
+
+	if len(options) > 0 {
+		profile, err := classRules(ctx, req, c, namespce, tnt, options[0])
+		if err != nil {
+			return ad.ErroredResponse(err)
+		}
+
+		if profile.gateway {
+			return nil
+		}
 	}
 
 	var mutate bool
