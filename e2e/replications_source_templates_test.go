@@ -41,8 +41,9 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 	foreignActor := impersonationClient(other.Spec.Owners[0].Name, withDefaultGroups(nil))
 
 	By("creating distinct secrets under two tenant owners")
-	secret := &corev1.Secret{Name: tnt.Name + "-secret", Namespace: source, Labels: map[string]string{tnt.Name + "/source": source}, Data: map[string][]byte{"tenant": []byte(tnt.Name)}}
+	secret := &corev1.Secret{Name: tnt.Name + "-secret", Namespace: source, Labels: map[string]string{tnt.Name + "/source": source, "keep": "original"}, Data: map[string][]byte{"tenant": []byte(tnt.Name)}}
 	Expect(actor.Create(ctx, secret)).To(Succeed())
+	initialSource := secret.DeepCopy()
 	foreignSecret := &corev1.Secret{Name: secret.Name, Namespace: foreign.Name, Data: map[string][]byte{"tenant": []byte(other.Name)}}
 	Expect(foreignActor.Create(ctx, foreignSecret)).To(Succeed())
 	// Grant the execution identity read access deliberately: Capsule's tenant
@@ -64,6 +65,7 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 	parent := newParent(source, "source-templates", template.ResourceReference{APIVersion: "v1", Kind: "Secret", Name: "{{tenant.name}}-secret", Namespace: "{{tenant.name}}-system"})
 	Expect(actor.Create(ctx, parent)).To(Succeed())
 	waitWatchReady(parent)
+	stripSelectorLabels := false
 	assertReplicas := func(expected []string) {
 		GinkgoHelper()
 		expectTenantResourceProcessedNamespaces(source, parent.Name, secret.Name, expected)
@@ -74,6 +76,11 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 				g.Expect(fresh.Data).To(Equal(secret.Data))
 				g.Expect(fresh.Annotations).To(HaveKeyWithValue("template-tenant", tnt.Name))
 				g.Expect(fresh.Annotations).To(HaveKeyWithValue("template-target", namespace))
+				g.Expect(fresh.Labels).To(HaveKeyWithValue("keep", "original"))
+				if stripSelectorLabels {
+					g.Expect(fresh.Labels).NotTo(HaveKey(tnt.Name + "/source"))
+					g.Expect(fresh.Labels).NotTo(HaveKey(tnt.Name + "/expression"))
+				}
 			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		}
 		freshForeign := &corev1.Secret{}
@@ -83,11 +90,11 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 		freshSource := &corev1.Secret{}
 		Expect(actor.Get(ctx, client.ObjectKeyFromObject(secret), freshSource)).To(Succeed())
 		Expect(freshSource.Data).To(Equal(secret.Data))
+		Expect(freshSource.Labels).To(Equal(secret.Labels))
 		Expect(freshSource.Annotations).NotTo(HaveKey("template-target"))
 	}
 	assertReplicas(targets)
 
-	By("rendering selector keys and values in the parent namespace after an update")
 	updateReference := func(reference template.ResourceReference) {
 		GinkgoHelper()
 		Eventually(func() error {
@@ -99,13 +106,41 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 			return actor.Update(ctx, fresh)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 	}
-	selected := template.ResourceReference{APIVersion: "v1", Kind: "Secret", Namespace: "{{namespace}}", Optional: true, Selector: &metav1.LabelSelector{
+	By("selecting both the parent and a distinct source namespace as destinations")
+	alternate := NewNamespace(tnt.Name+"-sources", map[string]string{meta.TenantLabel: tnt.Name, tenantResourceTargetLabel: "true"})
+	NamespaceCreation(alternate, owner, defaultTimeoutInterval).Should(Succeed())
+	DeferCleanup(DeleteNamespaceInBackground, ctx, alternate.Name)
+	bindServiceAccountToTenantResourceManager(source, "default", alternate.Name)
+	NamespaceIsPartOfTenant(tnt, alternate).Should(Succeed())
+	Eventually(func() error {
+		fresh := &corev1.Namespace{}
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: source}, fresh); err != nil {
+			return err
+		}
+		fresh.Labels[tenantResourceTargetLabel] = "true"
+		return k8sClient.Update(ctx, fresh)
+	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	secret = &corev1.Secret{Name: tnt.Name + "-external-secret", Namespace: alternate.Name,
+		Labels: map[string]string{tnt.Name + "/source": source, tnt.Name + "/expression": "selected", "keep": "original"},
+		Data:   map[string][]byte{"tenant": []byte(tnt.Name), "source": []byte(alternate.Name)},
+	}
+	Expect(actor.Create(ctx, secret)).To(Succeed())
+	foreignSecret = &corev1.Secret{Name: secret.Name, Namespace: foreign.Name, Data: map[string][]byte{"tenant": []byte(other.Name)}}
+	Expect(foreignActor.Create(ctx, foreignSecret)).To(Succeed())
+	updateReference(template.ResourceReference{APIVersion: "v1", Kind: "Secret", Name: "{{tenant.name}}-external-secret", Namespace: "{{tenant.name}}-sources"})
+	waitWatchReady(parent)
+	destinations := append(append([]string{}, targets...), source)
+	assertReplicas(destinations)
+
+	By("stripping rendered selector labels while preserving unrelated source labels")
+	selected := template.ResourceReference{APIVersion: "v1", Kind: "Secret", Namespace: "{{tenant.name}}-sources", Optional: true, Selector: &metav1.LabelSelector{
 		MatchLabels:      map[string]string{"{{tenant.name}}/source": "{{namespace}}"},
-		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "{{tenant.name}}/source", Operator: metav1.LabelSelectorOpIn, Values: []string{"{{namespace}}"}}},
+		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "{{tenant.name}}/expression", Operator: metav1.LabelSelectorOpIn, Values: []string{"selected"}}},
 	}}
 	updateReference(selected)
+	stripSelectorLabels = true
 	waitWatchReady(parent)
-	assertReplicas(targets)
+	assertReplicas(destinations)
 
 	By("bootstrapping a newly selected namespace with the same source context")
 	late := NewNamespace(tnt.Name+"-late", map[string]string{meta.TenantLabel: tnt.Name, tenantResourceTargetLabel: "true"})
@@ -113,7 +148,8 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 	DeferCleanup(DeleteNamespaceInBackground, ctx, late.Name)
 	bindServiceAccountToTenantResourceManager(source, "default", late.Name)
 	NamespaceIsPartOfTenant(tnt, late).Should(Succeed())
-	assertReplicas(append(append([]string{}, targets...), late.Name))
+	destinations = append(destinations, late.Name)
+	assertReplicas(destinations)
 
 	By("rejecting rendered cross-tenant references and cluster-scoped sources")
 	for _, invalid := range []struct {
@@ -138,7 +174,7 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 			}
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 	}
-	for _, namespace := range append(append([]string{}, targets...), late.Name) {
+	for _, namespace := range destinations {
 		fresh := &corev1.Secret{}
 		Expect(actor.Get(ctx, client.ObjectKey{Namespace: namespace, Name: secret.Name}, fresh)).To(Succeed())
 		Expect(fresh.Data).To(Equal(secret.Data))
@@ -148,7 +184,11 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 	By("recovering without changing the other tenant's state")
 	updateReference(selected)
 	waitWatchReady(parent)
-	assertReplicas(append(append([]string{}, targets...), late.Name))
+	assertReplicas(destinations)
 	Expect(actor.Get(ctx, client.ObjectKeyFromObject(parent), parent)).To(Succeed())
 	Expect(parent.Spec.Resources[0].NamespacedItems).To(Equal([]template.ResourceReference{selected}))
+	unchanged := &corev1.Secret{}
+	Expect(actor.Get(ctx, client.ObjectKeyFromObject(initialSource), unchanged)).To(Succeed())
+	Expect(unchanged.Data).To(Equal(initialSource.Data))
+	Expect(unchanged.Annotations).NotTo(HaveKey("template-target"))
 }

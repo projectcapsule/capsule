@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -71,7 +73,7 @@ func tenantResourceTemplateFixture(t testing.TB) (client.WithWatch, Collector, [
 func BenchmarkTenantResourceSourceTemplates(b *testing.B) {
 	for _, scoped := range []bool{false, true} {
 		for _, count := range []int{1, 2} {
-			for _, mode := range []string{"named", "selector", "denied"} {
+			for _, mode := range []string{"named", "selector", "expressions", "denied"} {
 				b.Run(fmt.Sprintf("bootstrap=%t/tenants=%d/%s", scoped, count, mode), func(b *testing.B) {
 					ctx := ctrllog.IntoContext(b.Context(), logr.Discard())
 					c, collector, tenants := tenantResourceTemplateFixture(b)
@@ -84,6 +86,9 @@ func BenchmarkTenantResourceSourceTemplates(b *testing.B) {
 						case "selector":
 							reference.Name = ""
 							reference.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"{{tenant.name}}/source": "{{tenant.name}}-sources"}}
+						case "expressions":
+							reference.Name = ""
+							reference.Selector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "{{tenant.name}}/source", Operator: metav1.LabelSelectorOpIn, Values: []string{"{{tenant.name}}-sources"}}}}
 						case "denied":
 							reference.Namespace = "{{tenant.name}}-outside"
 						}
@@ -217,6 +222,9 @@ func TestTenantResourceSourceTemplates(t *testing.T) {
 							require.Equal(t, tnt.Name+"-config", object.GetName())
 							require.Equal(t, map[string]string{"target": tnt.Name + "-target", "tenant": tnt.Name}, object.GetAnnotations())
 							require.Equal(t, tnt.Name, object.Object["data"].(map[string]any)["tenant"])
+							if test.reference.Selector != nil {
+								require.NotContains(t, object.GetLabels(), tnt.Name+"/source")
+							}
 						}
 						if test.rawOnly {
 							require.Zero(t, reads)
@@ -227,5 +235,99 @@ func TestTenantResourceSourceTemplates(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestTenantResourceSourceIdentityAndRenderedLabels(t *testing.T) {
+	for _, scoped := range []bool{false, true} {
+		for _, mode := range []string{"named", "match-labels", "match-expressions", "combined"} {
+			t.Run(fmt.Sprintf("bootstrap=%t/%s", scoped, mode), func(t *testing.T) {
+				c, collector, tenants := tenantResourceTemplateFixture(t)
+				for _, tnt := range tenants {
+					parentNamespace, sourceNamespace := tnt.Name+"-system", tnt.Name+"-sources"
+					source := &corev1.ConfigMap{}
+					require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: sourceNamespace, Name: tnt.Name + "-config"}, source))
+					source.Labels[tnt.Name+"/expression"] = "selected"
+					source.Labels["keep"] = "original"
+					require.NoError(t, c.Update(t.Context(), source))
+					originalSource := source.DeepCopy()
+					wantLabels := maps.Clone(source.Labels)
+					reference := tpl.ResourceReference{APIVersion: "v1", Kind: "ConfigMap", Namespace: "{{tenant.name}}-sources"}
+					if mode == "named" {
+						reference.Name = "{{tenant.name}}-config"
+					} else {
+						reference.Selector = &metav1.LabelSelector{}
+						if mode == "match-labels" || mode == "combined" {
+							reference.Selector.MatchLabels = map[string]string{"{{tenant.name}}/source": "{{tenant.name}}-sources"}
+							delete(wantLabels, tnt.Name+"/source")
+						}
+						if mode == "match-expressions" || mode == "combined" {
+							reference.Selector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "{{tenant.name}}/expression", Operator: metav1.LabelSelectorOpIn, Values: []string{"selected"}}}
+							delete(wantLabels, tnt.Name+"/expression")
+						}
+					}
+					parent := &capsulev1beta2.TenantResource{Name: "replication", Namespace: parentNamespace, Spec: capsulev1beta2.TenantResourceSpec{
+						TenantResourceCommonSpec: capsulev1beta2.TenantResourceCommonSpec{Resources: []capsulev1beta2.ResourceSpec{{
+							NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "profile", Operator: metav1.LabelSelectorOpIn, Values: []string{"system", "sources", "target"}}}},
+							NamespacedItems:   []tpl.ResourceReference{reference},
+						}}},
+					}}
+					originalParent := parent.DeepCopy()
+					acc := processor.Accumulator{}
+					if scoped {
+						r := &NamespaceTrigger{collector: collector}
+						for _, namespace := range []string{parentNamespace, sourceNamespace, tnt.Name + "-target", tnt.Name + "-excluded", "unrelated-target"} {
+							target := &corev1.Namespace{}
+							if namespace == "unrelated-target" {
+								target.Name = namespace
+								target.Labels = map[string]string{meta.TenantLabel: "other-tenant", "profile": "target"}
+							} else {
+								require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: namespace}, target))
+							}
+							require.NoError(t, r.gatherNamespacedResources(t.Context(), c, logr.Discard(), parent, tnt, target, acc))
+						}
+					} else {
+						r := &namespacedResourceController{collector: collector}
+						require.NoError(t, r.gatherResources(t.Context(), c, logr.Discard(), parent, tnt, acc))
+					}
+					require.Len(t, acc, 2, "replicate to the parent and selected target, skipping the actual source")
+					var targets []string
+					for _, item := range acc {
+						require.Equal(t, tnt.Name, item.Resource.Tenant)
+						targets = append(targets, item.Resource.Namespace)
+						object := (*item.Objects)[0].Object
+						require.Equal(t, item.Resource.Namespace, object.GetNamespace())
+						require.Equal(t, sourceNamespace, object.Object["data"].(map[string]any)["source"])
+						require.Equal(t, wantLabels, object.GetLabels(), "remove rendered selector keys while preserving unrelated labels")
+					}
+					require.ElementsMatch(t, []string{parentNamespace, tnt.Name + "-target"}, targets)
+					require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(source), source))
+					require.Equal(t, originalSource, source, "collection must leave the source untouched")
+					require.Equal(t, originalParent, parent, "rendering must leave the authored selector untouched")
+				}
+			})
+		}
+	}
+}
+
+func TestCollectorDeduplicatesByActualSourceNamespace(t *testing.T) {
+	c, collector, tenants := tenantResourceTemplateFixture(t)
+	for _, tnt := range tenants {
+		parent := &corev1.Namespace{Name: tnt.Name + "-system"}
+		ref := tpl.ResourceReference{APIVersion: "v1", Kind: "ConfigMap", Name: "{{tenant.name}}-config", Namespace: "{{namespace}}"}
+		other := ref
+		other.Namespace = "{{tenant.name}}-sources"
+		spec := capsulev1beta2.ResourceSpec{NamespacedItems: []tpl.ResourceReference{ref, other, ref, other}}
+		opts := CollectorOptions{Iterator: NewCollectorIteratorOptions(&tnt, parent, spec), ValidatorNamespaces: tpl.NewNamespaceValidator(false, sets.New(tnt.Status.Namespaces...))}
+		sources, err := collector.CollectNamespacedItems(t.Context(), c, opts, spec, parent, tnt)
+		require.NoError(t, err)
+		require.Len(t, sources, 2, "same-name objects in different source namespaces must remain distinct")
+		var namespaces []string
+		for key, source := range sources {
+			require.Equal(t, key.Namespace, source.GetNamespace())
+			require.Equal(t, key.Namespace, source.Object["data"].(map[string]any)["source"])
+			namespaces = append(namespaces, key.Namespace)
+		}
+		require.ElementsMatch(t, []string{parent.Name, tnt.Name + "-sources"}, namespaces)
 	}
 }
