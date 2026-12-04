@@ -89,7 +89,7 @@ type attributeClassRules struct {
 // the claim templates the StatefulSet and ephemeral volume controllers create
 // claims from. Those controllers create the claims under their own identity, so
 // a rule for an audience can only apply to the request of the Pod or workload
-// that carries the template. Requests that apply no new class skip before
+// that carries or launches the template. Requests with no applicable class skip before
 // decoding and tenant/ruleset reads; a successful check continues the chain.
 func AttributeClassHandler(
 	cfg configuration.Configuration,
@@ -127,6 +127,7 @@ func newAttributeClassHandler(
 
 // claimClass holds the class of a claim or claim template.
 type claimClass struct {
+	StorageClassName          *string `json:"storageClassName"`
 	VolumeAttributesClassName *string `json:"volumeAttributesClassName"`
 }
 
@@ -135,6 +136,9 @@ type ephemeralVolume struct {
 	Name      string `json:"name"`
 	Ephemeral *struct {
 		VolumeClaimTemplate *struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
 			Spec claimClass `json:"spec"`
 		} `json:"volumeClaimTemplate"`
 	} `json:"ephemeral"`
@@ -148,7 +152,9 @@ type podTemplate struct {
 
 // claimFields holds the class a claim sets and the one Kubernetes applied.
 type claimFields struct {
-	Spec   claimClass `json:"spec"`
+	Spec struct {
+		VolumeAttributesClassName *string `json:"volumeAttributesClassName"`
+	} `json:"spec"`
 	Status struct {
 		CurrentVolumeAttributesClassName *string `json:"currentVolumeAttributesClassName"`
 	} `json:"status"`
@@ -167,7 +173,8 @@ type templateFields struct {
 		} `json:"jobTemplate"`
 		VolumeClaimTemplates []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name        string            `json:"name"`
+				Annotations map[string]string `json:"annotations"`
 			} `json:"metadata"`
 			Spec claimClass `json:"spec"`
 		} `json:"volumeClaimTemplates"`
@@ -275,19 +282,22 @@ func ephemeralClasses(values []classValue, volumes []ephemeralVolume, path strin
 }
 
 // requestedClasses returns the classes a request applies: those of a claim
-// or claim template that the stored object doesn't set, unless Kubernetes
-// already applied the class to the claim. A resize, a label change or a scale
-// keeps the classes, and restoring the applied class cancels a modification,
-// so none of them applies one. A new or renamed template creates new claims,
-// so its class is checked. Pods can't change their volumes.
+// or claim template. Controller updates recheck unchanged templates because they
+// can launch new claims under a different identity. Claim resizes, Pod metadata
+// updates and restoration of an applied attribute class still skip.
 func requestedClasses(req admission.Request) ([]classValue, error) {
 	gvk := schema.GroupVersionKind{Group: req.Kind.Group, Version: req.Kind.Version, Kind: req.Kind.Kind}
-	if req.SubResource != "" || !setsAttributeClasses(gvk) || !bytes.Contains(req.Object.Raw, attributeClassKey) {
+	if req.SubResource != "" || (req.Operation != admissionv1.Create && req.Operation != admissionv1.Update) || !setsAttributeClasses(gvk) || !bytes.Contains(req.Object.Raw, attributeClassKey) {
 		return nil, nil
 	}
 
 	values, _, err := classValues(gvk, req.Object.Raw)
 	if err != nil || len(values) == 0 || req.Operation != admissionv1.Update {
+		return values, err
+	}
+
+	recheck, err := recheckClaimTemplates(gvk, req)
+	if err != nil || recheck {
 		return values, err
 	}
 
@@ -310,13 +320,19 @@ func requestedClasses(req admission.Request) ([]classValue, error) {
 // appliesAttributeClass lets a request through when it applies a class.
 // Undecodable payloads continue, so that the handler reports them.
 func appliesAttributeClass(req admission.Request) bool {
+	if req.SubResource == "scale" {
+		up, err := claimScaleUp(req)
+
+		return up || err != nil
+	}
+
 	values, err := requestedClasses(req)
 
 	return err != nil || len(values) > 0
 }
 
 func hasAttributeClasses(body *rules.NamespaceRuleEnforceBody) bool {
-	return len(body.Storage.AttributeClasses) > 0
+	return len(body.Storage.Classes.Attributes) > 0
 }
 
 // attributeClassReader reads a VolumeAttributesClass at most once, and only
@@ -387,7 +403,17 @@ func (h *attributeClassRules) validate(reader client.Reader, obj *metav1.Partial
 			return nil
 		}
 
-		values, err := requestedClasses(req)
+		classRequest, conditionObject, err := claimTemplateRequest(ctx, reader, req)
+		if err != nil {
+			return handlers.ErroredResponse(err)
+		}
+
+		var eventObject client.Object = obj
+		if conditionObject != nil {
+			eventObject = conditionObject
+		}
+
+		values, err := requestedClasses(classRequest)
 		if err != nil {
 			return handlers.ErroredResponse(err)
 		}
@@ -395,7 +421,7 @@ func (h *attributeClassRules) validate(reader client.Reader, obj *metav1.Partial
 		// Conditions see the admitted object: the claim, or the Pod or workload
 		// with the claim templates.
 		enforce, err = ruleengine.FilterEnforcementConditions(ctx,
-			ruleengine.NewConditionEvaluator(h.compiler, req.AdmissionRequest), nil, enforce, hasAttributeClasses)
+			ruleengine.NewConditionEvaluator(h.compiler, req.AdmissionRequest), conditionObject, enforce, hasAttributeClasses)
 		if err != nil {
 			return ad.Deny(fmt.Sprintf("enforce: %s", err))
 		}
@@ -429,12 +455,12 @@ func (h *attributeClassRules) validate(reader client.Reader, obj *metav1.Partial
 
 		if req.DryRun == nil || !*req.DryRun {
 			for _, audit := range result.Audits {
-				recorder.LabeledEvent(obj, corev1.EventTypeNormal, events.ReasonNamespaceRuleAudit, events.ActionRuleAudit, audit.Message).
+				recorder.LabeledEvent(eventObject, corev1.EventTypeNormal, events.ReasonNamespaceRuleAudit, events.ActionRuleAudit, audit.Message).
 					WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
 			}
 
 			if blocking != nil {
-				recorder.LabeledEvent(obj, corev1.EventTypeWarning, result.Blocking.EventReason, events.ActionValidationDenied, blocking.Error()).
+				recorder.LabeledEvent(eventObject, corev1.EventTypeWarning, result.Blocking.EventReason, events.ActionValidationDenied, blocking.Error()).
 					WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
 			}
 		}
@@ -453,16 +479,20 @@ func (h *attributeClassRules) evaluate(
 	classes *attributeClassReader,
 	enforce []*rules.NamespaceRuleEnforceBody,
 ) (*ruleengine.Evaluation, error) {
-	return ruleengine.EvaluateEnforce(value, enforce, ruleengine.Set[rules.StorageClassMatch, ruleengine.Value]{
+	enforcing := false
+
+	return ruleengine.EvaluateEnforce(value, enforce, ruleengine.Set[rules.ClassMatch, ruleengine.Value]{
 		Name:        attributeClassSetName,
 		EventReason: events.ReasonForbiddenVolumeAttributesClass,
 		Values: func(value ruleengine.Value) []ruleengine.Value {
 			return []ruleengine.Value{value}
 		},
-		Rules: func(body *rules.NamespaceRuleEnforceBody) []rules.StorageClassMatch {
-			return rules.StorageClassesToMatch(body.Action, body.Storage.AttributeClasses, h.regexCache, value.Value)
+		Rules: func(body *rules.NamespaceRuleEnforceBody) []rules.ClassMatch {
+			enforcing = body.Action.OrDefault() != rules.ActionTypeAudit
+
+			return rules.ClassesToMatch(body.Action, body.Storage.Classes.Attributes, h.regexCache, value.Value)
 		},
-		Matches: func(match rules.StorageClassMatch, value ruleengine.Value) (ruleengine.Match, error) {
+		Matches: func(match rules.ClassMatch, value ruleengine.Value) (ruleengine.Match, error) {
 			if match.HasNameMatch() {
 				matched, err := match.NameMatch().MatchesWithExpressionMatcher(h.regexCache, value.Value)
 				if err != nil {
@@ -478,19 +508,27 @@ func (h *attributeClassRules) evaluate(
 				return ruleengine.Match{}, nil
 			}
 
-			selector, err := h.selectors.GetOrCompile(&match.LabelSelector)
+			selector, err := h.selectors.GetOrCompile(match.Selector)
 			if err != nil {
 				return ruleengine.Match{}, err
 			}
 
 			classLabels, found, err := classes.get(ctx)
-			if err != nil || !found {
+			if err != nil {
 				return ruleengine.Match{}, err
+			}
+
+			if !found {
+				if enforcing {
+					return ruleengine.Match{}, fmt.Errorf("VolumeAttributesClass %q cannot be resolved for class selector enforcement", value.Value)
+				}
+
+				return ruleengine.Match{}, nil
 			}
 
 			return ruleengine.Match{Matched: selector.Matches(classLabels), MatchedValue: match.Describe()}, nil
 		},
-		RuleDescription:    rules.StorageClassMatch.Describe,
+		RuleDescription:    rules.ClassMatch.Describe,
 		AllowedDescription: "Allowed classes",
 	})
 }

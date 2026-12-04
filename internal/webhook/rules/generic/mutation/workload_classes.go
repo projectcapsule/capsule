@@ -27,8 +27,7 @@ import (
 type podPriorityClass struct {
 	// reader is a cache: it serves the configured class.
 	reader client.Reader
-	// fresh is the API server. It decides whether the Pod's own class is the
-	// global default, and resolves a configured class the cache does not know yet.
+	// fresh resolves a configured class the cache does not know yet.
 	fresh client.Reader
 	// An earlier entry chose the class, so later merges must not treat it as omitted.
 	assigned bool
@@ -60,8 +59,8 @@ func (p *podPriorityClass) mutate(ctx context.Context, pod *corev1.Pod, mutation
 // apply sets the class with the priority and preemptionPolicy of its
 // PriorityClass. The built-in Priority admission plugin resolves these before
 // webhooks run and again after a webhook changes the Pod, rejecting a priority
-// that differs from the class. Merge fills an omitted class, which that plugin
-// has already replaced with the cluster's global default class when one exists.
+// that differs from the class. Merge preserves every observed non-empty name,
+// including a native global default. Replace explicitly overrides it.
 func (p *podPriorityClass) apply(ctx context.Context, pod *corev1.Pod, name string, replace bool) error {
 	if !replace && p.assigned {
 		return nil
@@ -76,15 +75,7 @@ func (p *podPriorityClass) apply(ctx context.Context, pod *corev1.Pod, name stri
 	}
 
 	if !replace && current != "" {
-		class, err := p.current(ctx, current)
-		if err != nil {
-			return err
-		}
-
-		// An unknown class is explicit: only the global default counts as omitted.
-		if class == nil || !class.GlobalDefault {
-			return nil
-		}
+		return nil
 	}
 
 	class, err := p.configured(ctx, name)
@@ -105,18 +96,6 @@ func (p *podPriorityClass) apply(ctx context.Context, pod *corev1.Pod, name stri
 	}
 
 	return nil
-}
-
-// current returns the class the Pod already names. Whether it is the global
-// default decides if merge keeps it, and nothing checks that decision later: a
-// class promoted or demoted moments ago must not be judged by a cache that is
-// behind, so the API server answers when it is available.
-func (p *podPriorityClass) current(ctx context.Context, name string) (*schedulingv1.PriorityClass, error) {
-	if p.fresh != nil {
-		return p.get(ctx, p.fresh, name)
-	}
-
-	return p.get(ctx, p.reader, name)
 }
 
 // configured returns the class of the rule. The API server rechecks its

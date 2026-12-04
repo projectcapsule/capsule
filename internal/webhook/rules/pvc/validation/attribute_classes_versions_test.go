@@ -31,9 +31,7 @@ func versionedHandler() (handlers.Handler, func(time.Duration)) {
 func TestVolumeAttributesClassServedVersions(t *testing.T) {
 	allowCustomer := attributeClassRule(rules.ActionTypeAllow, customerClasses)
 	denyCustomer := attributeClassRule(rules.ActionTypeDeny, customerClasses)
-	unlabeled := attributeClassRule(rules.ActionTypeAllow, rules.StorageClassMatch{
-		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: metav1.LabelSelectorOpDoesNotExist}},
-	})
+	unlabeled := attributeClassRule(rules.ActionTypeAllow, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: metav1.LabelSelectorOpDoesNotExist}}}})
 
 	for _, tc := range []struct {
 		name              string
@@ -46,13 +44,13 @@ func TestVolumeAttributesClassServedVersions(t *testing.T) {
 		{name: "v1 is read first", rule: allowCustomer, class: "gold", classReads: 1},
 		{name: "a beta-only API matches an allow selector", unserved: []string{"v1"}, rule: allowCustomer, class: "gold", classReads: 2, betas: 1},
 		{name: "a beta-only API matches a deny selector", unserved: []string{"v1"}, rule: denyCustomer, class: "gold", classReads: 2, betas: 1, denied: "is denied by namespace rule"},
-		{name: "a beta-only API without the class", unserved: []string{"v1"}, rule: allowCustomer, class: "ghost", classReads: 2, betas: 1, denied: notAllowedAt("ghost", attributeClassPath)},
+		{name: "a beta-only API without the class", unserved: []string{"v1"}, rule: allowCustomer, class: "ghost", classReads: 2, betas: 1, denied: `VolumeAttributesClass "ghost" cannot be resolved for class selector enforcement`},
 		// A class without labels exists and matches DoesNotExist; a missing class matches nothing.
 		{name: "a class without labels from a beta-only API", unserved: []string{"v1"}, rule: unlabeled, class: "silver", classReads: 2, betas: 1},
-		{name: "a missing class from a beta-only API", unserved: []string{"v1"}, rule: unlabeled, class: "ghost", classReads: 2, betas: 1, denied: notAllowedAt("ghost", attributeClassPath)},
+		{name: "a missing class from a beta-only API", unserved: []string{"v1"}, rule: unlabeled, class: "ghost", classReads: 2, betas: 1, denied: `VolumeAttributesClass "ghost" cannot be resolved for class selector enforcement`},
 		// A cluster without the API has no classes for a selector to match.
-		{name: "no served API misses an allow selector", unserved: []string{"v1", "v1beta1"}, rule: allowCustomer, class: "gold", classReads: 2, betas: 1, denied: notAllowedAt("gold", attributeClassPath)},
-		{name: "no served API misses a deny selector", unserved: []string{"v1", "v1beta1"}, rule: denyCustomer, class: "gold", classReads: 2, betas: 1},
+		{name: "no served API misses an allow selector", unserved: []string{"v1", "v1beta1"}, rule: allowCustomer, class: "gold", classReads: 2, betas: 1, denied: `VolumeAttributesClass "gold" cannot be resolved for class selector enforcement`},
+		{name: "no served API rejects unresolved deny selector", unserved: []string{"v1", "v1beta1"}, rule: denyCustomer, class: "gold", classReads: 2, betas: 1, denied: `VolumeAttributesClass "gold" cannot be resolved for class selector enforcement`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cl, decoder := singleClassProfile(t, tc.rule)
@@ -110,15 +108,15 @@ func TestVolumeAttributesClassUnservedVersionsAreSkipped(t *testing.T) {
 		cl.unserved = []string{"v1", "v1beta1"}
 		handler, advance := versionedHandler()
 
-		request(t, cl, decoder, handler, "gold")
+		requireDenied(t, runClaim(t.Context(), handler, cl, decoder, newRecorder(), claimRequest(t, newClaim("tenant-a", new("gold")), nil)), `VolumeAttributesClass "gold" cannot be resolved for class selector enforcement`)
 		require.Equal(t, int64(2), cl.classGets.Load())
 
 		cl.classGets.Store(0)
-		request(t, cl, decoder, handler, "gold")
+		requireDenied(t, runClaim(t.Context(), handler, cl, decoder, newRecorder(), claimRequest(t, newClaim("tenant-a", new("gold")), nil)), `VolumeAttributesClass "gold" cannot be resolved for class selector enforcement`)
 		require.Zero(t, cl.classGets.Load(), "a cluster without the API is not asked again before the TTL")
 
 		advance(unservedVersionTTL)
-		request(t, cl, decoder, handler, "gold")
+		requireDenied(t, runClaim(t.Context(), handler, cl, decoder, newRecorder(), claimRequest(t, newClaim("tenant-a", new("gold")), nil)), `VolumeAttributesClass "gold" cannot be resolved for class selector enforcement`)
 		require.Equal(t, int64(2), cl.classGets.Load())
 	})
 

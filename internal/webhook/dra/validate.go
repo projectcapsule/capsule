@@ -64,7 +64,7 @@ func (h *deviceClass) OnCreate(_ client.Client, reader client.Reader, obj *unstr
 		enforce, err := ruleengine.FilterEnforcementConditions(ctx,
 			ruleengine.NewConditionEvaluator(h.compiler, req.AdmissionRequest), obj,
 			ruleengine.EnforceBodiesFromNamespaceRules(bodies),
-			func(body *rules.NamespaceRuleEnforceBody) bool { return len(body.Devices.Classes) > 0 })
+			func(body *rules.NamespaceRuleEnforceBody) bool { return len(body.Devices.Classes.Device) > 0 })
 		if err != nil {
 			return ad.Deny(fmt.Sprintf("enforce: %v", err))
 		}
@@ -74,7 +74,7 @@ func (h *deviceClass) OnCreate(_ client.Client, reader client.Reader, obj *unstr
 		requireClass := false
 
 		for _, body := range enforce {
-			for _, match := range body.Devices.Classes {
+			for _, match := range body.Devices.Classes.Device {
 				active = true
 				needsClass = needsClass || match.Selector != nil
 				requireClass = requireClass || (match.Selector != nil && body.Action.OrDefault() != rules.ActionTypeAudit)
@@ -191,12 +191,12 @@ func (h *deviceClass) readClasses(ctx context.Context, req admission.Request, re
 }
 
 func (h *deviceClass) evaluateClasses(refs []ruleengine.Value, enforce []*rules.NamespaceRuleEnforceBody, classes map[string]client.Object) (*ruleengine.Evaluation, error) {
-	return ruleengine.EvaluateEnforce(refs, enforce, ruleengine.Set[rules.DeviceClassMatch, []ruleengine.Value]{
+	return ruleengine.EvaluateEnforce(refs, enforce, ruleengine.Set[rules.ClassMatch, []ruleengine.Value]{
 		Name: "device class", EventReason: events.ReasonForbiddenDeviceClass,
 		Values:              func(values []ruleengine.Value) []ruleengine.Value { return values },
 		EvaluateEmptyValues: true,
-		Rules:               func(body *rules.NamespaceRuleEnforceBody) []rules.DeviceClassMatch { return body.Devices.Classes },
-		Matches: func(match rules.DeviceClassMatch, ref ruleengine.Value) (ruleengine.Match, error) {
+		Rules:               func(body *rules.NamespaceRuleEnforceBody) []rules.ClassMatch { return body.Devices.Classes.Device },
+		Matches: func(match rules.ClassMatch, ref ruleengine.Value) (ruleengine.Match, error) {
 			matched := false
 
 			if len(match.Exact) > 0 || match.Expression != "" {
@@ -234,7 +234,7 @@ func emitClassEvent(ctx context.Context, req admission.Request, obj client.Objec
 	recorder.LabeledEvent(obj, eventType, reason, action, message).WithRelated(tnt).WithTenantLabel(tnt).WithRequestAnnotations(req).Emit(ctx)
 }
 
-func describeClassMatch(match rules.DeviceClassMatch) string {
+func describeClassMatch(match rules.ClassMatch) string {
 	parts := []string{}
 	if len(match.Exact) > 0 || match.Expression != "" {
 		parts = append(parts, match.NameMatch().Describe())

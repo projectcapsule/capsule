@@ -5,9 +5,7 @@ package ruleengine
 
 import (
 	"fmt"
-	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -55,35 +53,9 @@ func validateIngressMutation(path string, ingress rules.IngressMutation) error {
 }
 
 func validateIngressClassMutation(path string, ingress rules.IngressMutation) error {
-	if ingress.Class == "" && len(ingress.Types) == 0 {
-		return nil
-	}
-
-	if ingress.Class == "" || len(ingress.Types) == 0 {
-		return fmt.Errorf("%s: types and class must be configured together", path)
-	}
-
-	if len(ingress.Types) > 2 {
-		return fmt.Errorf("%s.types: at most two types are supported", path)
-	}
-
-	for i, kind := range ingress.Types {
-		if kind != rules.IngressTypeIngress && kind != rules.IngressTypeGateway {
-			return fmt.Errorf("%s.types[%d]: unsupported class mutation type %q", path, i, kind)
-		}
-
-		if slices.Contains(ingress.Types[:i], kind) {
-			return fmt.Errorf("%s.types[%d]: duplicate type %q", path, i, kind)
-		}
-	}
-
-	if utf8.RuneCountInString(ingress.Class) > 4096 {
-		return fmt.Errorf("%s.class: at most 4096 characters are supported", path)
-	}
-
-	if !strings.Contains(ingress.Class, "{{") {
-		if errs := validation.IsDNS1123Subdomain(ingress.Class); len(errs) > 0 {
-			return fmt.Errorf("%s.class: invalid class name %q: %s", path, ingress.Class, strings.Join(errs, "; "))
+	for _, family := range []struct{ name, value string }{{"ingress", ingress.Classes.Ingress}, {"gateway", ingress.Classes.Gateway}} {
+		if err := validateClassMutationName(path+".classes."+family.name, family.value); err != nil {
+			return err
 		}
 	}
 

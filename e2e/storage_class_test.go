@@ -17,9 +17,8 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
@@ -123,6 +122,12 @@ var _ = Describe("when Tenant handles Storage classes", Ordered, Label("tenant",
 		},
 		Provisioner: "kubernetes.io/no-provisioner",
 	}
+	var unrelated *storagev1.StorageClass
+	BeforeAll(func() {
+		unrelated = &storagev1.StorageClass{Name: "e2e-storage-cleanup-" + rand.String(6), Labels: map[string]string{"env": "e2e"}, Provisioner: "kubernetes.io/no-provisioner"}
+		Expect(k8sClient.Create(context.TODO(), unrelated)).To(Succeed())
+		DeferCleanup(DeleteInBackground, unrelated)
+	})
 
 	JustBeforeEach(func() {
 		for _, tnt := range []*capsulev1beta2.Tenant{tntNoDefaults, tntWithDefault, tntNoRestrictions} {
@@ -143,24 +148,15 @@ var _ = Describe("when Tenant handles Storage classes", Ordered, Label("tenant",
 		}
 	})
 	JustAfterEach(func() {
+		// Other parallel specs own classes with the same env label.
+		for _, class := range []*storagev1.StorageClass{&exact, &tenantDefault, &globalDefault, &disallowedGlobalDefault} {
+			EventuallyDeletion(class)
+		}
+		preserved := &storagev1.StorageClass{}
+		Expect(k8sClient.Get(context.TODO(), client.ObjectKeyFromObject(unrelated), preserved)).To(Succeed())
+		Expect(preserved.UID).To(Equal(unrelated.UID))
 		for _, tnt := range []*capsulev1beta2.Tenant{tntNoDefaults, tntWithDefault, tntNoRestrictions} {
 			EventuallyDeletion(tnt)
-		}
-
-		req, err := labels.NewRequirement("env", selection.Equals, []string{"e2e"})
-		Expect(err).NotTo(HaveOccurred())
-
-		var list storagev1.StorageClassList
-		Expect(k8sClient.List(
-			context.TODO(),
-			&list,
-			client.MatchingLabelsSelector{
-				Selector: labels.NewSelector().Add(*req),
-			},
-		)).Should(Succeed())
-
-		for i := range list.Items {
-			EventuallyDeletion(&list.Items[i])
 		}
 	})
 
@@ -178,7 +174,7 @@ var _ = Describe("when Tenant handles Storage classes", Ordered, Label("tenant",
 
 				return t.Status.Classes.StorageClasses, nil
 			}, defaultTimeoutInterval, defaultPollInterval).
-				Should(ConsistOf("standard", exact.GetName(), tenantDefault.GetName(), globalDefault.GetName(), disallowedGlobalDefault.GetName()))
+				Should(ContainElements("standard", exact.GetName(), tenantDefault.GetName(), globalDefault.GetName(), disallowedGlobalDefault.GetName(), unrelated.Name))
 		})
 
 		ns := NewNamespace("", map[string]string{
@@ -226,7 +222,11 @@ var _ = Describe("when Tenant handles Storage classes", Ordered, Label("tenant",
 
 				return t.Status.Classes.StorageClasses, nil
 			}, defaultTimeoutInterval, defaultPollInterval).
-				Should(ConsistOf("standard", globalDefault.GetName(), disallowedGlobalDefault.GetName()))
+				Should(And(
+					ContainElements("standard", globalDefault.GetName(), disallowedGlobalDefault.GetName(), unrelated.Name),
+					Not(ContainElement(exact.GetName())),
+					Not(ContainElement(tenantDefault.GetName())),
+				))
 		})
 	})
 

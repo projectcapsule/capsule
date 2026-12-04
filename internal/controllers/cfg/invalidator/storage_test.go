@@ -15,13 +15,11 @@ import (
 )
 
 func TestCollectStorageClassRegexes(t *testing.T) {
-	b := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Storage: rules.NamespaceRuleEnforceStorageBody{
-		Targets: []rules.StorageValidationTarget{rules.StorageTargetVolumeSnapshot},
-		Classes: []rules.StorageClassMatch{
-			{Expression: `^[a-z0-9-]+\.example\.com$`},
-			{Exact: []string{"exact-only"}},
-			{LabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}},
-		},
+	b := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Snapshot: []rules.ClassMatch{
+		{Expression: `^[a-z0-9-]+\.example\.com$`},
+		{Exact: []string{"exact-only"}},
+		{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}},
+	}},
 	}}}
 	set := map[string]apiruntime.ExpressionRegex{}
 	collectRegexExpressionsFromNamespaceRules(set, []*rules.NamespaceRuleBodyNamespace{nil, b, b.DeepCopy()})
@@ -31,14 +29,12 @@ func TestCollectStorageClassRegexes(t *testing.T) {
 }
 
 func TestCollectStorageAttributeClassRegexes(t *testing.T) {
-	b := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Storage: rules.NamespaceRuleEnforceStorageBody{
-		Classes: []rules.StorageClassMatch{{Expression: "^csi-"}},
-		AttributeClasses: []rules.StorageClassMatch{
-			{Expression: `^[a-z0-9-]+\.example\.com$`},
-			{Expression: "^csi-"},
-			{Exact: []string{"exact-only"}},
-			{MatchLabels: map[string]string{"env": "customer"}},
-		},
+	b := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Attributes: []rules.ClassMatch{
+		{Expression: `^[a-z0-9-]+\.example\.com$`},
+		{Expression: "^csi-"},
+		{Exact: []string{"exact-only"}},
+		{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}},
+	}, Snapshot: []rules.ClassMatch{{Expression: "^csi-"}}},
 	}}}
 	set := map[string]apiruntime.ExpressionRegex{}
 	collectRegexExpressionsFromNamespaceRules(set, []*rules.NamespaceRuleBodyNamespace{b})

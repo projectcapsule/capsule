@@ -29,15 +29,15 @@ func BenchmarkDeviceClassRulesAdmission(b *testing.B) {
 					}
 					var bodies []*rules.NamespaceRuleBodyNamespace
 					for i := range count {
-						match := rules.DeviceClassMatch{Exact: []string{fmt.Sprintf("unused-%d", i)}}
+						match := rules.ClassMatch{Exact: []string{fmt.Sprintf("unused-%d", i)}}
 						if i == count-1 {
 							switch mode {
 							case "exact", "skip":
 								match.Exact = []string{"gpu-a"}
 							case "selector":
-								match = rules.DeviceClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tenant": "a"}}}
+								match = rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tenant": "a"}}}
 							default:
-								match = rules.DeviceClassMatch{Expression: "^gpu-[ab]$"}
+								match = rules.ClassMatch{Expression: "^gpu-[ab]$"}
 							}
 						}
 						action := rules.ActionTypeAllow

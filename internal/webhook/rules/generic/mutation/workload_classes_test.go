@@ -115,7 +115,7 @@ func TestPriorityClassMutationActions(t *testing.T) {
 					bodies := []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{mutation}}}
 					before := bodies[0].DeepCopy()
 
-					assigned := configured != "" && input != configured && (action == rules.MutationActionReplace || input == "" || input == classGlobalDefault)
+					assigned := configured != "" && input != configured && (action == rules.MutationActionReplace || input == "")
 
 					var reads int64
 
@@ -123,10 +123,7 @@ func TestPriorityClassMutationActions(t *testing.T) {
 					case configured == "" || input == configured:
 					case action == rules.MutationActionReplace || input == "":
 						reads = 1 // the configured class
-					case input == classGlobalDefault:
-						reads = 2 // the Pod's class and the configured class
 					default:
-						reads = 1 // the Pod's class, which is explicit
 					}
 
 					for pass := range 2 {
@@ -248,7 +245,7 @@ func TestPriorityClassMutationFailures(t *testing.T) {
 		{name: "missing class", mutation: priorityClassMutation("", "absent"), classes: []client.Reader{priorityClassFixture(t)}, want: `rules[1].mutate[0].workloads.classes.priority: PriorityClass "absent" does not exist`},
 		{name: "missing class on replace", input: classCustom, mutation: priorityClassMutation(rules.MutationActionReplace, "absent"), classes: []client.Reader{priorityClassFixture(t)}, want: `PriorityClass "absent" does not exist`},
 		{name: "failed read of the configured class", mutation: priorityClassMutation("", classTenantDefault), classes: []client.Reader{unavailable}, want: `get PriorityClass "tenant-default": cache unavailable`},
-		{name: "failed read of the pod class", input: classCustom, mutation: priorityClassMutation("", classTenantDefault), classes: []client.Reader{unavailable}, want: `get PriorityClass "custom": cache unavailable`},
+
 		{name: "no reader", mutation: priorityClassMutation("", classTenantDefault), want: "PriorityClass lookup is unavailable"},
 		{name: "nil reader", mutation: priorityClassMutation(rules.MutationActionReplace, classTenantDefault), classes: []client.Reader{nil}, want: "PriorityClass lookup is unavailable"},
 	} {
@@ -274,73 +271,50 @@ func TestPriorityClassMutationFailures(t *testing.T) {
 // decision. The cache serves the configured class, whose priority the API
 // server rechecks, and only a class it does not know yet is read again.
 func TestPriorityClassMutationCacheStates(t *testing.T) {
-	tenantDefault := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: classTenantDefault}, Value: 1000}
-	global := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: classGlobalDefault}, Value: 10, GlobalDefault: true}
-	plain := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: classGlobalDefault}, Value: 10}
-
+	configured := &schedulingv1.PriorityClass{Name: classTenantDefault, Value: 1000}
 	for _, tc := range []struct {
-		name          string
-		action        rules.MutationAction
-		cached, fresh []client.Object
-		noFresh       bool
-		freshErr      error
-		want          string
-		wantErr       string
-		cacheReads    int64
-		freshReads    int64
+		name                 string
+		action               rules.MutationAction
+		cached, fresh        []client.Object
+		want                 string
+		failure              string
+		cacheReads, apiReads int64
 	}{
-		{name: "cache and API server agree", cached: []client.Object{tenantDefault, global}, fresh: []client.Object{tenantDefault, global}, want: classTenantDefault, cacheReads: 1, freshReads: 1},
-		{name: "cache is behind a new global default", cached: []client.Object{tenantDefault}, fresh: []client.Object{tenantDefault, global}, want: classTenantDefault, cacheReads: 1, freshReads: 1},
-		{name: "promotion the cache has not seen", cached: []client.Object{tenantDefault, plain}, fresh: []client.Object{tenantDefault, global}, want: classTenantDefault, cacheReads: 1, freshReads: 1},
-		{name: "demotion the cache has not seen keeps the explicit class", cached: []client.Object{tenantDefault, global}, fresh: []client.Object{tenantDefault, plain}, want: classGlobalDefault, freshReads: 1},
-		{name: "class the API server does not know is explicit", cached: []client.Object{tenantDefault, global}, fresh: []client.Object{tenantDefault}, want: classGlobalDefault, freshReads: 1},
-		{name: "failed API read", cached: []client.Object{tenantDefault, global}, freshErr: errors.New("apiserver unavailable"), wantErr: `get PriorityClass "cluster-default": apiserver unavailable`, want: classGlobalDefault, freshReads: 1},
-		{name: "without an API reader the cache decides", cached: []client.Object{tenantDefault, global}, noFresh: true, want: classTenantDefault, cacheReads: 2},
-		{name: "without an API reader an unknown class is explicit", cached: []client.Object{tenantDefault}, noFresh: true, want: classGlobalDefault, cacheReads: 1},
-		{name: "configured class the cache has not seen", cached: []client.Object{global}, fresh: []client.Object{tenantDefault, global}, want: classTenantDefault, cacheReads: 1, freshReads: 2},
-		{name: "configured class missing everywhere", cached: []client.Object{global}, fresh: []client.Object{global}, wantErr: `PriorityClass "tenant-default" does not exist`, want: classGlobalDefault, cacheReads: 1, freshReads: 2},
-		{name: "replace reads only the configured class", action: rules.MutationActionReplace, cached: []client.Object{tenantDefault}, fresh: []client.Object{tenantDefault, global}, want: classTenantDefault, cacheReads: 1},
-		{name: "replace finds a configured class the cache has not seen", action: rules.MutationActionReplace, fresh: []client.Object{tenantDefault}, want: classTenantDefault, cacheReads: 1, freshReads: 1},
+		{name: "merge preserves native default without lookup", want: classGlobalDefault},
+		{name: "replace resolves cached class", action: rules.MutationActionReplace, cached: []client.Object{configured}, want: classTenantDefault, cacheReads: 1},
+		{name: "replace falls back to authoritative reader", action: rules.MutationActionReplace, fresh: []client.Object{configured}, want: classTenantDefault, cacheReads: 1, apiReads: 1},
+		{name: "missing configured class rejects replacement", action: rules.MutationActionReplace, want: classGlobalDefault, failure: "does not exist", cacheReads: 1, apiReads: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cached, fresh := priorityClassFixtureOf(t, tc.cached...), priorityClassFixtureOf(t, tc.fresh...)
-			fresh.err = tc.freshErr
-
-			readers := []client.Reader{cached, fresh}
-			if tc.noFresh {
-				readers = readers[:1]
-			}
-
 			pod := admittedPod(classGlobalDefault)
 			bodies := []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{priorityClassMutation(tc.action, classTenantDefault)}}}
-
-			changed, err := MutatePodPlacement(t.Context(), pod, bodies, nil, readers...)
-			if tc.wantErr == "" {
+			changed, err := MutatePodPlacement(t.Context(), pod, bodies, nil, cached, fresh)
+			if tc.failure == "" {
 				require.NoError(t, err)
 			} else {
-				require.ErrorContains(t, err, tc.wantErr)
+				require.ErrorContains(t, err, tc.failure)
 			}
-
 			require.Equal(t, tc.want != classGlobalDefault, changed)
 			require.Equal(t, tc.want, pod.Spec.PriorityClassName)
-			require.Equal(t, tc.cacheReads, cached.gets.Load(), "cache reads")
-			require.Equal(t, tc.freshReads, fresh.gets.Load(), "API reads")
+			require.Equal(t, tc.cacheReads, cached.gets.Load())
+			require.Equal(t, tc.apiReads, fresh.gets.Load())
 		})
 	}
 }
 
 // The handler hands the cache and the API reader of the request to the mutation.
 func TestPriorityClassMutationHandlerUsesTheAPIReaderOnCacheMiss(t *testing.T) {
-	tenantDefault := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: classTenantDefault}, Value: 1000}
-	global := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: classGlobalDefault}, Value: 10, GlobalDefault: true}
-	cached, fresh := priorityClassFixtureOf(t, tenantDefault), priorityClassFixtureOf(t, tenantDefault, global)
+	tenantDefault := &schedulingv1.PriorityClass{Name: classTenantDefault, Value: 1000}
+	global := &schedulingv1.PriorityClass{Name: classGlobalDefault, Value: 10, GlobalDefault: true}
+	cached, fresh := priorityClassFixtureOf(t), priorityClassFixtureOf(t, tenantDefault, global)
 
 	bodies := []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{priorityClassMutation("", classTenantDefault)}}}
-	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "spec": map[string]any{"priorityClassName": classGlobalDefault, "priority": int64(10), "containers": []any{map[string]any{"name": "app", "image": "example.com/app:v1"}}}}}
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "spec": map[string]any{"priorityClassName": "", "priority": int64(0), "containers": []any{map[string]any{"name": "app", "image": "example.com/app:v1"}}}}}
 	raw, err := json.Marshal(obj)
 	require.NoError(t, err)
 
-	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Kind: metav1.GroupVersionKind{Version: "v1", Kind: "Pod"}, Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw}}}
+	req := admission.Request{Kind: metav1.GroupVersionKind{Version: "v1", Kind: "Pod"}, Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw}}
 	response := MetadataRules(nil).OnCreate(cached, fresh, obj, nil, nil, nil, bodies)(t.Context(), req)
 	require.NotNil(t, response)
 	require.True(t, response.Allowed)

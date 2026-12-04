@@ -34,7 +34,8 @@ func TestWorkloadClassGeneratedSchemas(t *testing.T) {
 		var crd apiextensionsv1.CustomResourceDefinition
 		require.NoError(t, yaml.UnmarshalStrict(data, &crd))
 
-		for _, class := range workloadClassFields {
+		for _, name := range []string{"priority", "runtime", "ingress", "gateway", "device", "storage", "attributes", "snapshot"} {
+			class := struct{ name string }{name}
 			enforcement, mutation := 0, 0
 
 			var visit func(apiextensionsv1.JSONSchemaProps, string)
@@ -61,22 +62,22 @@ func TestWorkloadClassGeneratedSchemas(t *testing.T) {
 						require.Equal(t, "atomic", *property.XListType)
 						require.EqualValues(t, 64, *property.MaxItems)
 
-						for _, name := range []string{"exact", "exp", "matchLabels", "matchExpressions"} {
+						for _, name := range []string{"exact", "exp", "negate", "selector"} {
 							require.Contains(t, property.Items.Schema.Properties, name)
 						}
 
 						cases = []schemaCase{
 							{`{}`, true},
 							{`{"classes":{}}`, true},
-							{`{"classes":{"NAME":[{"exact":["internal.example.com"],"exp":"^[a-z0-9-]+\\.example\\.com$","matchLabels":{"env":"customer"}}]}}`, true},
-							{`{"classes":{"NAME":[{"matchExpressions":[{"key":"env","operator":"Exists"}]}]}}`, true},
+							{`{"classes":{"NAME":[{"exact":["internal.example.com"],"exp":"^[a-z0-9-]+\\.example\\.com$","selector":{"matchLabels":{"env":"customer"}}}]}}`, true},
+							{`{"classes":{"NAME":[{"selector":{"matchExpressions":[{"key":"env","operator":"Exists"}]}}]}}`, true},
 							{`{"classes":{"NAME":[{"exact":` + names(64) + `}]}}`, true},
 							{`{"classes":{"NAME":[{"exact":` + names(65) + `}]}}`, false},
 							{`{"classes":{"NAME":[]}}`, false},
 							{`{"classes":{"NAME":[{"exact":[]}]}}`, false},
 							{`{"classes":{"NAME":[{"exact":[""]}]}}`, false},
 							{`{"classes":{"NAME":[{"exp":""}]}}`, false},
-							{`{"classes":{"NAME":[{"matchLabels":["env"]}]}}`, false},
+							{`{"classes":{"NAME":[{"selector":{"matchLabels":["env"]}}]}}`, false},
 							{`{"classes":{"NAME":["gold"]}}`, false},
 							{`{"classes":{"NAME":"gold"}}`, false},
 						}

@@ -67,16 +67,16 @@ func TestDeviceClassDryRunEvents(t *testing.T) {
 					var reasons []string
 					switch mode {
 					case "audit":
-						bodies = []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAudit, rules.DeviceClassMatch{Exact: []string{name}})}
+						bodies = []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAudit, rules.ClassMatch{Exact: []string{name}})}
 						reasons = []string{events.ReasonNamespaceRuleAudit}
 					case "deny":
-						bodies = []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeDeny, rules.DeviceClassMatch{Exact: []string{name}})}
+						bodies = []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeDeny, rules.ClassMatch{Exact: []string{name}})}
 						denial, reasons = "denied", []string{events.ReasonForbiddenDeviceClass}
 					case "allow-miss", "audit-and-deny":
 						name, denial = "gpu-other", "not allowed"
-						bodies = []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, rules.DeviceClassMatch{Exact: []string{"gpu-a"}})}
+						bodies = []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, rules.ClassMatch{Exact: []string{"gpu-a"}})}
 						if mode == "audit-and-deny" {
-							bodies = append(bodies, classBody(rules.ActionTypeAudit, rules.DeviceClassMatch{Exact: []string{name}}))
+							bodies = append(bodies, classBody(rules.ActionTypeAudit, rules.ClassMatch{Exact: []string{name}}))
 							reasons = append(reasons, events.ReasonNamespaceRuleAudit)
 						}
 						reasons = append(reasons, events.ReasonForbiddenDeviceClass)

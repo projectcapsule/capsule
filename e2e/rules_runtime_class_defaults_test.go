@@ -156,7 +156,7 @@ var _ = Describe("RuntimeClass default namespace profiles", Label("tenant", "rul
 					}),
 					runtimeClassProfile([]string{"merge", "replace"}, &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 						Action:    rules.ActionTypeDeny,
-						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Runtime: []rules.WorkloadClassMatch{{Exact: []string{forbidden.Name}}}}},
+						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Runtime: []rules.ClassMatch{{Exact: []string{forbidden.Name}}}}},
 					}}),
 					runtimeClassProfile([]string{"bare"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{runtimeClassDefault(rules.MutationActionReplace, bare.Name)}}),
 					runtimeClassProfile([]string{"scheduled"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{runtimeClassDefault(rules.MutationActionReplace, scheduled.Name)}}),
@@ -224,7 +224,7 @@ var _ = Describe("RuntimeClass default namespace profiles", Label("tenant", "rul
 					runtimeClassProfile([]string{"confined"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{runtimeClassDefault(rules.MutationActionMerge, name+"-default")}}),
 					runtimeClassProfile([]string{"confined"}, &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 						Action:    rules.ActionTypeAllow,
-						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Runtime: []rules.WorkloadClassMatch{{Exact: []string{name + "-default", custom.Name}}}}},
+						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Runtime: []rules.ClassMatch{{Exact: []string{name + "-default", custom.Name}}}}},
 					}}),
 					// A Deployment-only allow list next to a Pod default: the default
 					// would assign a class to the Pods later, which this rule never
@@ -232,7 +232,7 @@ var _ = Describe("RuntimeClass default namespace profiles", Label("tenant", "rul
 					runtimeClassProfile([]string{"controller"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{runtimeClassDefault(rules.MutationActionMerge, name+"-default")}}),
 					runtimeClassProfile([]string{"controller"}, &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 						Action:    rules.ActionTypeAllow,
-						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Targets: []rules.WorkloadValidationTarget{rules.ValidateDeployment}, Classes: rules.WorkloadClassEnforcement{Runtime: []rules.WorkloadClassMatch{{Exact: []string{custom.Name}}}}},
+						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Targets: []rules.WorkloadValidationTarget{rules.ValidateDeployment}, Classes: rules.WorkloadClassEnforcement{Runtime: []rules.ClassMatch{{Exact: []string{custom.Name}}}}},
 					}}),
 				},
 			}}

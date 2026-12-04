@@ -29,9 +29,9 @@ type NamespaceRuleMutation struct {
 	Conditions []AdmissionCondition `json:"conditions,omitempty"`
 
 	// Action chooses how explicitly supplied properties are applied.
-	// Merge fills an empty schedulerName, an omitted priority, runtime or volume attributes class and absent security profiles, sets hostUsers, readOnlyRootFilesystem, registries.imagePullPolicy,
+	// Merge fills an empty schedulerName, omitted class references and absent security profiles, sets hostUsers, readOnlyRootFilesystem, registries.imagePullPolicy,
 	// and map keys, adds missing imagePullSecrets by name, upserts lists, and conjoins required affinity.
-	// Replace replaces each supplied property in full: scheduler, classes.priority, classes.runtime, storage.attributeClass, hostUsers, readOnlyRootFilesystem, registries.imagePullPolicy, nodeSelector,
+	// Replace replaces each supplied property in full: scheduler, classes.priority, classes.runtime, storage.classes, hostUsers, readOnlyRootFilesystem, registries.imagePullPolicy, nodeSelector,
 	// registries.imagePullSecrets, tolerations, topologySpreadConstraints, affinity, or security profiles. Omitted properties are
 	// retained. Supplying affinity replaces all its branches, including omitted ones.
 	// ListenerSet parent references are atomic: merge fills an absent or null
@@ -53,7 +53,7 @@ type NamespaceRuleMutation struct {
 	// +optional
 	Devices DeviceMutation `json:"devices,omitzero"`
 
-	// Storage configures defaults for PersistentVolumeClaims.
+	// Storage configures class assignments for PersistentVolumeClaims and dynamic VolumeSnapshots.
 	// +optional
 	Storage StorageMutation `json:"storage,omitzero"`
 }
@@ -100,8 +100,8 @@ type WorkloadMutation struct {
 type WorkloadClassMutation struct {
 	// Priority sets spec.priorityClassName on Pod creation, together with the
 	// priority and preemptionPolicy of that PriorityClass. Merge fills an omitted
-	// class; the cluster's global default class, which Kubernetes assigns before
-	// admission, counts as omitted. The first applicable merge wins. Replace
+	// class. A global default assigned before admission counts as set.
+	// The first applicable merge wins. Replace
 	// always sets the class. The PriorityClass must exist; Capsule does not create
 	// it. Omitted or null leaves the Pod unchanged. Tenant and Namespace templates
 	// are supported; rendered names must satisfy native PriorityClass name

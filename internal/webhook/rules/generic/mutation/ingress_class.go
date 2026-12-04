@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -34,7 +33,7 @@ func mutateIngressClass(ctx context.Context, obj *unstructured.Unstructured, kin
 
 		for j := range body.Mutate {
 			mutation := &body.Mutate[j]
-			if mutation.Ingress.Class == "" || !slices.Contains(mutation.Ingress.Types, kind) {
+			if mutation.Ingress.Classes.ForType(kind) == "" {
 				continue
 			}
 
@@ -64,7 +63,7 @@ func mutateIngressClass(ctx context.Context, obj *unstructured.Unstructured, kin
 				return false, fmt.Errorf("rules[%d].mutate[%d].action: unsupported mutation action %q", i, j, mutation.Action)
 			}
 
-			name := mutation.Ingress.Class
+			name := mutation.Ingress.Classes.ForType(kind)
 			if refs.Name == name && (!refs.HasAnnotation || refs.Annotation == name) {
 				continue
 			}

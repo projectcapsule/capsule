@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
-	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -29,7 +28,7 @@ func TestEnforcementConditionsGateMetadataAndIngress(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorder := events.NewEventRecorder(nil, logr.Discard(), nil, nil)
-	tenant := &capsulev1beta2.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}
+	tenant := &capsulev1beta2.Tenant{Name: "tenant-a"}
 	for _, kind := range []string{"ConfigMap", "Namespace", "Ingress"} {
 		for _, tc := range []struct{ name, expression, failure string }{
 			{"false skips", "false", ""},
@@ -52,11 +51,11 @@ func TestEnforcementConditionsGateMetadataAndIngress(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Kind: metav1.GroupVersionKind{Group: group, Version: "v1", Kind: kind}, Object: runtime.RawExtension{Raw: raw}}}
+				req := admission.Request{Kind: metav1.GroupVersionKind{Group: group, Version: "v1", Kind: kind}, Object: runtime.RawExtension{Raw: raw}}
 				bodies := []*rules.NamespaceRuleBodyNamespace{{Enforce: &rules.NamespaceRuleEnforceBody{
 					Action:     rules.ActionTypeDeny,
 					Conditions: []rules.AdmissionCondition{{Name: "gate", Expression: tc.expression}},
-					Metadata:   []rules.MetadataRule{{VersionKinds: apiruntime.VersionKinds{APIGroups: []string{"v1"}, Kinds: []string{kind}}, Labels: map[string]rules.MetadataValueRule{"blocked": {}}}},
+					Metadata:   []rules.MetadataRule{{APIGroups: []string{"v1"}, Kinds: []string{kind}, Labels: map[string]rules.MetadataValueRule{"blocked": {}}}},
 					Ingress:    rules.NamespaceRuleEnforceIngressBody{Types: []rules.IngressType{rules.IngressTypeIngress}, Hostnames: []apiruntime.ExpressionMatch{{Exact: []string{"blocked.example.com"}}}},
 				}}}
 				if tc.name == "false dominates error" {
@@ -66,7 +65,7 @@ func TestEnforcementConditionsGateMetadataAndIngress(t *testing.T) {
 				if kind == "Ingress" {
 					response = IngressRules(nil, nil, compiler).OnCreate(nil, nil, obj, nil, recorder, tenant, bodies)(t.Context(), req)
 				} else {
-					metadata := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "tenant-a", Labels: obj.GetLabels()}}
+					metadata := &metav1.PartialObjectMetadata{Name: "example", Namespace: "tenant-a", Labels: obj.GetLabels()}
 					response = GenericRules(nil, compiler).OnCreate(nil, nil, metadata, nil, recorder, tenant, bodies)(t.Context(), req)
 				}
 				if tc.failure == "" {
@@ -88,9 +87,9 @@ func TestMetadataSkipsConditionsForUnrelatedKind(t *testing.T) {
 	}
 	bodies := []*rules.NamespaceRuleBodyNamespace{{Enforce: &rules.NamespaceRuleEnforceBody{
 		Conditions: []rules.AdmissionCondition{{Expression: "object.spec.containers.size() > 0"}},
-		Metadata:   []rules.MetadataRule{{VersionKinds: apiruntime.VersionKinds{APIGroups: []string{"v1"}, Kinds: []string{"Pod"}}, Labels: map[string]rules.MetadataValueRule{"required": {Required: true}}}},
+		Metadata:   []rules.MetadataRule{{APIGroups: []string{"v1"}, Kinds: []string{"Pod"}, Labels: map[string]rules.MetadataValueRule{"required": {Required: true}}}},
 	}}}
-	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}}}
+	req := admission.Request{Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}}
 	response := GenericRules(nil, compiler).OnCreate(nil, nil, &metav1.PartialObjectMetadata{}, nil, nil, nil, bodies)(t.Context(), req)
 	if response != nil || compiler.Stats() != 0 {
 		t.Fatalf("unrelated condition was evaluated: response=%#v cache=%d", response, compiler.Stats())
@@ -108,7 +107,7 @@ func BenchmarkConditionalMetadataValidation(b *testing.B) {
 				b.Run(fmt.Sprintf("rules=%d/bytes=%d/%s", count, size, mode), func(b *testing.B) {
 					bodies := make([]*rules.NamespaceRuleBodyNamespace, count)
 					for i := range bodies {
-						bodies[i] = &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Metadata: []rules.MetadataRule{{VersionKinds: apiruntime.VersionKinds{APIGroups: []string{"v1"}, Kinds: []string{"ConfigMap"}}, Labels: map[string]rules.MetadataValueRule{"profile": {Required: true}}}}}}
+						bodies[i] = &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Metadata: []rules.MetadataRule{{APIGroups: []string{"v1"}, Kinds: []string{"ConfigMap"}, Labels: map[string]rules.MetadataValueRule{"profile": {Required: true}}}}}}
 						expression := "object.data.enabled == 'yes'"
 						if mode == "skip" {
 							expression = "object.data.enabled == 'no'"
@@ -120,8 +119,8 @@ func BenchmarkConditionalMetadataValidation(b *testing.B) {
 							bodies[i].Enforce.Conditions = []rules.AdmissionCondition{{Expression: expression}}
 						}
 					}
-					obj := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "test", Labels: map[string]string{"profile": "shared"}}}
-					req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Object: runtime.RawExtension{Raw: []byte(`{"metadata":{"labels":{"profile":"shared"}},"data":{"enabled":"yes"}}`)}}}
+					obj := &metav1.PartialObjectMetadata{Name: "test", Labels: map[string]string{"profile": "shared"}}
+					req := admission.Request{Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Object: runtime.RawExtension{Raw: []byte(`{"metadata":{"labels":{"profile":"shared"}},"data":{"enabled":"yes"}}`)}}
 					raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"labels": map[string]string{"profile": "shared"}}, "data": map[string]string{"enabled": "yes", "payload": strings.Repeat("x", size)}})
 					if err != nil {
 						b.Fatal(err)

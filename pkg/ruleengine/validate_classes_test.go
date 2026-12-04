@@ -16,19 +16,19 @@ import (
 // workloadClassFields builds a rule or a default for each class kind of a workload.
 var workloadClassFields = []struct {
 	name    string
-	enforce func([]rules.WorkloadClassMatch) rules.WorkloadClassEnforcement
+	enforce func([]rules.ClassMatch) rules.WorkloadClassEnforcement
 	mutate  func(string) rules.WorkloadClassMutation
 }{
 	{
 		name: "priority",
-		enforce: func(matches []rules.WorkloadClassMatch) rules.WorkloadClassEnforcement {
+		enforce: func(matches []rules.ClassMatch) rules.WorkloadClassEnforcement {
 			return rules.WorkloadClassEnforcement{Priority: matches}
 		},
 		mutate: func(name string) rules.WorkloadClassMutation { return rules.WorkloadClassMutation{Priority: name} },
 	},
 	{
 		name: "runtime",
-		enforce: func(matches []rules.WorkloadClassMatch) rules.WorkloadClassEnforcement {
+		enforce: func(matches []rules.ClassMatch) rules.WorkloadClassEnforcement {
 			return rules.WorkloadClassEnforcement{Runtime: matches}
 		},
 		mutate: func(name string) rules.WorkloadClassMutation { return rules.WorkloadClassMutation{Runtime: name} },
@@ -44,22 +44,22 @@ func TestValidateWorkloadClassRules(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			targets []rules.WorkloadValidationTarget
-			classes []rules.WorkloadClassMatch
+			classes []rules.ClassMatch
 			want    string
 		}{
 			{name: "absent"},
-			{name: "every matcher", classes: []rules.WorkloadClassMatch{{Exact: []string{"internal.example.com"}, Expression: `^[a-z0-9-]+\.example\.com$`, LabelSelector: labels}}},
-			{name: "exact only", classes: []rules.WorkloadClassMatch{{Exact: []string{"gold", "system-cluster-critical"}}}},
-			{name: "selector only", classes: []rules.WorkloadClassMatch{{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: metav1.LabelSelectorOpExists}}}}},
-			{name: "template", classes: []rules.WorkloadClassMatch{{Exact: []string{"{{ .tenant.metadata.name }}-gold"}, MatchLabels: map[string]string{"tenant": "{{ .tenant.metadata.name }}"}}}},
-			{name: "controller targets", targets: []rules.WorkloadValidationTarget{rules.ValidatePod, rules.ValidateDeployment, rules.ValidateCronJob}, classes: []rules.WorkloadClassMatch{{Exact: []string{"gold"}}}},
-			{name: "empty match", classes: []rules.WorkloadClassMatch{{Exact: []string{"gold"}}, {}}, want: "rules[3].enforce." + path + "[1] is invalid: at least one of exact, exp, matchLabels or matchExpressions must be set"},
-			{name: "invalid regex", classes: []rules.WorkloadClassMatch{{Expression: "("}}, want: "rules[3].enforce." + path + "[0].exp"},
-			{name: "too many exact values", classes: []rules.WorkloadClassMatch{{Exact: make([]string, 65)}}, want: path + "[0].exact: at most 64 values"},
-			{name: "invalid label value", classes: []rules.WorkloadClassMatch{{MatchLabels: map[string]string{"env": "invalid!"}}}, want: path + "[0].matchLabels"},
-			{name: "invalid operator", classes: []rules.WorkloadClassMatch{{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: "Unknown"}}}}, want: path + "[0].matchExpressions"},
-			{name: "too many classes", classes: make([]rules.WorkloadClassMatch, 65), want: path + ": at most 64 matches are supported"},
-			{name: "unsupported target", targets: []rules.WorkloadValidationTarget{"pod/" + rules.WorkloadValidationTarget(field.name) + "class"}, classes: []rules.WorkloadClassMatch{{Exact: []string{"gold"}}}, want: "unsupported workload target"},
+			{name: "every matcher", classes: []rules.ClassMatch{{Exact: []string{"internal.example.com"}, Expression: `^[a-z0-9-]+\.example\.com$`, Selector: &labels}}},
+			{name: "exact only", classes: []rules.ClassMatch{{Exact: []string{"gold", "system-cluster-critical"}}}},
+			{name: "selector only", classes: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: metav1.LabelSelectorOpExists}}}}}},
+			{name: "template", classes: []rules.ClassMatch{{Exact: []string{"{{ .tenant.metadata.name }}-gold"}, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tenant": "{{ .tenant.metadata.name }}"}}}}},
+			{name: "controller targets", targets: []rules.WorkloadValidationTarget{rules.ValidatePod, rules.ValidateDeployment, rules.ValidateCronJob}, classes: []rules.ClassMatch{{Exact: []string{"gold"}}}},
+			{name: "empty match", classes: []rules.ClassMatch{{Exact: []string{"gold"}}, {}}, want: "rules[3].enforce." + path + "[1] is invalid: at least one of exact, exp or selector must be set"},
+			{name: "invalid regex", classes: []rules.ClassMatch{{Expression: "("}}, want: "rules[3].enforce." + path + "[0].exp"},
+			{name: "too many exact values", classes: []rules.ClassMatch{{Exact: make([]string, 65)}}, want: path + "[0].exact: at most 64 values"},
+			{name: "invalid label value", classes: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "invalid!"}}}}, want: path + "[0].selector.matchLabels"},
+			{name: "invalid operator", classes: []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: "Unknown"}}}}}, want: path + "[0].selector.matchExpressions"},
+			{name: "too many classes", classes: make([]rules.ClassMatch, 65), want: path + ": at most 64 matches are supported"},
+			{name: "unsupported target", targets: []rules.WorkloadValidationTarget{"pod/" + rules.WorkloadValidationTarget(field.name) + "class"}, classes: []rules.ClassMatch{{Exact: []string{"gold"}}}, want: "unsupported workload target"},
 		} {
 			t.Run(field.name+"/"+tc.name, func(t *testing.T) {
 				workloads := rules.NamespaceRuleEnforceWorkloadsBody{Targets: tc.targets, Classes: field.enforce(tc.classes)}
@@ -80,16 +80,16 @@ func TestValidateWorkloadClassRules(t *testing.T) {
 
 // Storage, priority and runtime classes share one matcher; each keeps its own field path.
 func TestClassRulesReportTheirOwnPath(t *testing.T) {
-	invalid := []rules.StorageClassMatch{{}}
-	valid := []rules.StorageClassMatch{{Exact: []string{"gold"}}}
+	invalid := []rules.ClassMatch{{}}
+	valid := []rules.ClassMatch{{Exact: []string{"gold"}}}
 
 	for _, field := range workloadClassFields {
 		body := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: field.enforce(invalid)}}}
 		require.ErrorContains(t, ValidateRuleStatusBody(nil, []*rules.NamespaceRuleBodyNamespace{nil, body}), "rules[1].enforce.workloads.classes."+field.name+"[0] is invalid")
 	}
 
-	body := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Storage: rules.NamespaceRuleEnforceStorageBody{Classes: invalid}}}
-	require.ErrorContains(t, ValidateRuleStatusBody(nil, []*rules.NamespaceRuleBodyNamespace{nil, body}), "rules[1].enforce.storage.classes[0] is invalid")
+	body := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Snapshot: invalid}}}}
+	require.ErrorContains(t, ValidateRuleStatusBody(nil, []*rules.NamespaceRuleBodyNamespace{nil, body}), "rules[1].enforce.storage.classes.snapshot[0] is invalid")
 
 	// A valid list of one kind does not make the other kind's list valid.
 	for _, classes := range []rules.WorkloadClassEnforcement{{Priority: valid, Runtime: invalid}, {Priority: invalid, Runtime: valid}} {

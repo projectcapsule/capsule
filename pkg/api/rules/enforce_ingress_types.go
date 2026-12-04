@@ -23,8 +23,7 @@ const (
 //
 // +kubebuilder:object:generate=true
 type NamespaceRuleEnforceIngressBody struct {
-	// Types defines the resource kinds to which enforcement applies. Classes
-	// apply to Ingress and Gateway; hostnames apply to every supported type.
+	// Types defines the resource kinds to which hostname enforcement applies.
 	// Gateway targets gateway.networking.k8s.io/v1. Served v1beta1 Gateway
 	// requests receive the same rules to prevent bypass through another version.
 	//
@@ -39,18 +38,37 @@ type NamespaceRuleEnforceIngressBody struct {
 	// +kubebuilder:validation:MinItems=1
 	Hostnames []runtime.ExpressionMatch `json:"hostnames,omitempty"`
 
-	// Classes matches IngressClass or GatewayClass names and labels. Entries,
-	// and the criteria within each entry, are ORed. Label selectors read the
-	// referenced class, not the ingress or namespace. Exact and exp need no read.
-	// Classless objects are rejected by applicable allow/deny class rules.
-	// Legacy Tenant class restrictions remain an additional boundary.
+	// Classes restricts IngressClass and GatewayClass independently of Types.
+	// +optional
+	Classes IngressClassEnforcement `json:"classes,omitzero"`
+}
+
+// IngressClassEnforcement contains independent ingress and gateway class policies.
+// +kubebuilder:object:generate=true
+type IngressClassEnforcement struct {
+	// Ingress matches IngressClass references, including the legacy annotation.
 	// +optional
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
-	Classes []IngressClassMatch `json:"classes,omitempty"`
+	Ingress []ClassMatch `json:"ingress,omitempty"`
+	// Gateway matches GatewayClass references.
+	// +optional
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	Gateway []ClassMatch `json:"gateway,omitempty"`
 }
 
-// IngressClassMatch reuses the shared class name and label matching semantics.
-// +kubebuilder:object:generate=false
-type IngressClassMatch = StorageClassMatch
+func (c IngressClassEnforcement) ForType(kind IngressType) []ClassMatch {
+	// Only these resources carry class references.
+	//exhaustive:ignore
+	switch kind {
+	case IngressTypeIngress:
+		return c.Ingress
+	case IngressTypeGateway:
+		return c.Gateway
+	default:
+		return nil
+	}
+}
