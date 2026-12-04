@@ -175,26 +175,26 @@ func singleClassProfile(tb testing.TB, bodies ...*rules.NamespaceRuleBodyNamespa
 	return classFixture(tb, classProfile{tenant: "tenant-a", namespace: "tenant-a", rules: bodies, status: true})
 }
 
-func attributeClassRule(action rules.ActionType, classes ...rules.StorageClassMatch) *rules.NamespaceRuleBodyNamespace {
+func attributeClassRule(action rules.ActionType, classes ...rules.ClassMatch) *rules.NamespaceRuleBodyNamespace {
 	return &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 		Action:  action,
-		Storage: rules.NamespaceRuleEnforceStorageBody{AttributeClasses: classes},
+		Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Attributes: classes}},
 	}}
 }
 
-var customerClasses = rules.StorageClassMatch{MatchLabels: map[string]string{"env": "customer"}}
+var customerClasses = rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}}
 
 func allowClasses() *rules.NamespaceRuleBodyNamespace {
 	return attributeClassRule(rules.ActionTypeAllow,
-		rules.StorageClassMatch{Exact: []string{"silver"}}, rules.StorageClassMatch{Expression: "^csi-"}, customerClasses)
+		rules.ClassMatch{Exact: []string{"silver"}}, rules.ClassMatch{Expression: "^csi-"}, customerClasses)
 }
 
 func allowClassNames(names ...string) *rules.NamespaceRuleBodyNamespace {
-	return attributeClassRule(rules.ActionTypeAllow, rules.StorageClassMatch{Exact: names})
+	return attributeClassRule(rules.ActionTypeAllow, rules.ClassMatch{Exact: names})
 }
 
 func denyClassNames(names ...string) *rules.NamespaceRuleBodyNamespace {
-	return attributeClassRule(rules.ActionTypeDeny, rules.StorageClassMatch{Exact: names})
+	return attributeClassRule(rules.ActionTypeDeny, rules.ClassMatch{Exact: names})
 }
 
 func newClaim(namespace string, class *string, mutate ...func(*corev1.PersistentVolumeClaim)) *corev1.PersistentVolumeClaim {
@@ -302,7 +302,7 @@ func TestVolumeAttributesClassRules(t *testing.T) {
 		},
 		{
 			name: "missing class object never matches labels", rules: []*rules.NamespaceRuleBodyNamespace{allowClasses()}, class: new("ghost"), classReads: 1,
-			denied: `volume attributes class "ghost" at spec.volumeAttributesClassName is not allowed by namespace rule`, reasons: []string{events.ReasonForbiddenVolumeAttributesClass},
+			denied: `VolumeAttributesClass "ghost" cannot be resolved for class selector enforcement`,
 		},
 		{name: "name matches never read the class", rules: []*rules.NamespaceRuleBodyNamespace{allowClassNames("silver")}, class: new("silver")},
 		{
@@ -321,11 +321,11 @@ func TestVolumeAttributesClassRules(t *testing.T) {
 			denied: "is denied by namespace rule", reasons: []string{events.ReasonForbiddenVolumeAttributesClass},
 		},
 		{
-			name: "audit records without blocking", rules: []*rules.NamespaceRuleBodyNamespace{attributeClassRule(rules.ActionTypeAudit, rules.StorageClassMatch{Expression: ".*"})}, class: new("bronze"),
+			name: "audit records without blocking", rules: []*rules.NamespaceRuleBodyNamespace{attributeClassRule(rules.ActionTypeAudit, rules.ClassMatch{Expression: ".*"})}, class: new("bronze"),
 			reasons: []string{events.ReasonNamespaceRuleAudit},
 		},
 		{
-			name: "audit records every entry that matches", rules: []*rules.NamespaceRuleBodyNamespace{attributeClassRule(rules.ActionTypeAudit, rules.StorageClassMatch{Exact: []string{"gold"}}, customerClasses)}, class: new("gold"), classReads: 1,
+			name: "audit records every entry that matches", rules: []*rules.NamespaceRuleBodyNamespace{attributeClassRule(rules.ActionTypeAudit, rules.ClassMatch{Exact: []string{"gold"}}, customerClasses)}, class: new("gold"), classReads: 1,
 			reasons: []string{events.ReasonNamespaceRuleAudit, events.ReasonNamespaceRuleAudit},
 		},
 		// Kubernetes applies no class to a claim without one, and has no default
@@ -340,10 +340,8 @@ func TestVolumeAttributesClassRules(t *testing.T) {
 			class: new("bronze"),
 		},
 		{
-			name: "snapshot class rules do not check attribute classes",
-			rules: []*rules.NamespaceRuleBodyNamespace{{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Storage: rules.NamespaceRuleEnforceStorageBody{
-				Classes: []rules.StorageClassMatch{{Exact: []string{"silver"}}},
-			}}}},
+			name:  "snapshot class rules do not check attribute classes",
+			rules: []*rules.NamespaceRuleBodyNamespace{{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Snapshot: []rules.ClassMatch{{Exact: []string{"silver"}}}}}}}},
 			class: new("bronze"),
 		},
 		{name: "rule for another audience is skipped", rules: []*rules.NamespaceRuleBodyNamespace{forBob(allowClassNames("silver"))}, class: new("bronze")},
@@ -492,7 +490,7 @@ func TestVolumeAttributesClassReadErrors(t *testing.T) {
 	// class read, and a failing read must not reject the request.
 	t.Run("a name match in an entry with a selector reads no class", func(t *testing.T) {
 		cl, decoder := singleClassProfile(t, attributeClassRule(rules.ActionTypeAllow,
-			rules.StorageClassMatch{Exact: []string{"silver"}, LabelSelector: customerClasses.LabelSelector}))
+			rules.ClassMatch{Exact: []string{"silver"}, Selector: customerClasses.Selector}))
 		cl.classErr = errors.New("apiserver unavailable")
 		require.Nil(t, admitClaim(t.Context(), cl, decoder, newRecorder(), claimRequest(t, newClaim("tenant-a", new("silver")), nil)))
 		require.Zero(t, cl.classGets.Load())
@@ -510,12 +508,12 @@ func TestVolumeAttributesClassReadErrors(t *testing.T) {
 	// Rule validation rejects invalid expressions, but one that reaches admission
 	// must still fail the request rather than be skipped for a later name match.
 	t.Run("an invalid expression before a name match is still reported", func(t *testing.T) {
-		cl, decoder := singleClassProfile(t, attributeClassRule(rules.ActionTypeAllow, rules.StorageClassMatch{Expression: "("}, rules.StorageClassMatch{Exact: []string{"silver"}}))
+		cl, decoder := singleClassProfile(t, attributeClassRule(rules.ActionTypeAllow, rules.ClassMatch{Expression: "("}, rules.ClassMatch{Exact: []string{"silver"}}))
 		requireDenied(t, admitClaim(t.Context(), cl, decoder, newRecorder(), claimRequest(t, newClaim("tenant-a", new("silver")), nil)), "invalid rule")
 	})
 
 	t.Run("a name match decides a deny rule without reading the class for its other entries", func(t *testing.T) {
-		cl, decoder := singleClassProfile(t, attributeClassRule(rules.ActionTypeDeny, customerClasses, rules.StorageClassMatch{Exact: []string{"bronze"}}))
+		cl, decoder := singleClassProfile(t, attributeClassRule(rules.ActionTypeDeny, customerClasses, rules.ClassMatch{Exact: []string{"bronze"}}))
 		cl.classErr = errors.New("apiserver unavailable")
 		response := admitClaim(t.Context(), cl, decoder, newRecorder(), claimRequest(t, newClaim("tenant-a", new("bronze")), nil))
 		require.NotNil(t, response)

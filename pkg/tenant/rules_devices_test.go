@@ -22,7 +22,7 @@ func TestDeviceClassNamespaceProfiles(t *testing.T) {
 	require.NoError(t, capsulev1beta2.AddToScheme(scheme))
 	tnt := &capsulev1beta2.Tenant{Name: "a", Spec: capsulev1beta2.TenantSpec{Rules: []*rules.NamespaceRuleBodyTenant{{
 		NamespaceSelector:          &metav1.LabelSelector{MatchLabels: map[string]string{"profile": "gpu"}},
-		NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{{Devices: rules.DeviceMutation{Class: "{{ .tenant.metadata.name }}-gpu"}}}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: []rules.DeviceClassMatch{{Exact: []string{"{{ .tenant.metadata.name }}-gpu"}, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"namespace": "{{ .namespace.metadata.name }}"}}}}}}},
+		NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{{Devices: rules.DeviceMutation{Classes: rules.DeviceClassMutation{Device: "{{ .tenant.metadata.name }}-gpu"}}}}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: rules.DeviceClassEnforcement{Device: []rules.ClassMatch{{Exact: []string{"{{ .tenant.metadata.name }}-gpu"}, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"namespace": "{{ .namespace.metadata.name }}"}}}}}}}},
 	}}}}
 	original := tnt.DeepCopy()
 	for _, tenantName := range []string{"a", "b"} {
@@ -36,10 +36,10 @@ func TestDeviceClassNamespaceProfiles(t *testing.T) {
 				continue
 			}
 			require.Len(t, bodies, 1)
-			require.Equal(t, tenantName+"-gpu", bodies[0].Mutate[0].Devices.Class)
-			require.Equal(t, tenantName+"-gpu", bodies[0].Enforce.Devices.Classes[0].Exact[0])
-			require.Equal(t, ns.Name, bodies[0].Enforce.Devices.Classes[0].Selector.MatchLabels["namespace"])
-			bodies[0].Enforce.Devices.Classes[0].Selector.MatchLabels["namespace"] = "changed"
+			require.Equal(t, tenantName+"-gpu", bodies[0].Mutate[0].Devices.Classes.Device)
+			require.Equal(t, tenantName+"-gpu", bodies[0].Enforce.Devices.Classes.Device[0].Exact[0])
+			require.Equal(t, ns.Name, bodies[0].Enforce.Devices.Classes.Device[0].Selector.MatchLabels["namespace"])
+			bodies[0].Enforce.Devices.Classes.Device[0].Selector.MatchLabels["namespace"] = "changed"
 		}
 	}
 	tnt.Name = original.Name

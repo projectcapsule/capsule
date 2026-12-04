@@ -102,7 +102,7 @@ func collectRegexExpressionsFromNamespaceRule(
 		}
 	}
 
-	for _, classes := range [][]rules.StorageClassMatch{rule.Enforce.Storage.Classes, rule.Enforce.Storage.AttributeClasses, rule.Enforce.Workloads.Classes.Priority, rule.Enforce.Workloads.Classes.Runtime} {
+	for _, classes := range [][]rules.ClassMatch{rule.Enforce.Storage.Classes.Storage, rule.Enforce.Storage.Classes.Snapshot, rule.Enforce.Storage.Classes.Attributes, rule.Enforce.Workloads.Classes.Priority, rule.Enforce.Workloads.Classes.Runtime} {
 		for _, class := range classes {
 			if class.Expression != "" {
 				expr := class.NameMatch().ExpressionRegex
@@ -121,9 +121,12 @@ func collectRegexExpressionsFromNamespaceRule(
 		}
 	}
 
-	for _, match := range rule.Enforce.Devices.Classes {
-		if match.Expression != "" {
-			set[cache.HashRegex(match.ExpressionRegex)] = match.ExpressionRegex
+	for _, classes := range [][]rules.ClassMatch{rule.Enforce.Devices.Classes.Device, rule.Enforce.Ingress.Classes.Ingress, rule.Enforce.Ingress.Classes.Gateway} {
+		for _, match := range classes {
+			if match.Expression != "" {
+				expr := match.NameMatch().ExpressionRegex
+				set[cache.HashRegex(expr)] = expr
+			}
 		}
 	}
 

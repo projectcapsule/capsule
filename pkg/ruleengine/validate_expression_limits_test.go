@@ -45,10 +45,10 @@ func TestValidateExpressionMatchLimitsAcrossRules(t *testing.T) {
 			b.Services = rules.NamespaceRuleEnforceServicesBody{Types: []rules.ServiceType{rules.ServiceTypeExternalName}, ExternalNames: &rules.ServiceExternalNameRule{Hostnames: []apiruntime.ExpressionMatch{m}}}
 		}},
 		{`metadata[0].labels["profile"].values[0]`, func(b *rules.NamespaceRuleEnforceBody, m apiruntime.ExpressionMatch) {
-			b.Metadata = []rules.MetadataRule{{VersionKinds: apiruntime.VersionKinds{Kinds: []string{"Pod"}}, Labels: map[string]rules.MetadataValueRule{"profile": {Values: []apiruntime.ExpressionMatch{m}}}}}
+			b.Metadata = []rules.MetadataRule{{Kinds: []string{"Pod"}, Labels: map[string]rules.MetadataValueRule{"profile": {Values: []apiruntime.ExpressionMatch{m}}}}}
 		}},
 		{`metadata[0].annotations["profile"].values[0]`, func(b *rules.NamespaceRuleEnforceBody, m apiruntime.ExpressionMatch) {
-			b.Metadata = []rules.MetadataRule{{VersionKinds: apiruntime.VersionKinds{Kinds: []string{"Pod"}}, Annotations: map[string]rules.MetadataValueRule{"profile": {Values: []apiruntime.ExpressionMatch{m}}}}}
+			b.Metadata = []rules.MetadataRule{{Kinds: []string{"Pod"}, Annotations: map[string]rules.MetadataValueRule{"profile": {Values: []apiruntime.ExpressionMatch{m}}}}}
 		}},
 	} {
 		for _, tc := range []struct {
@@ -60,10 +60,10 @@ func TestValidateExpressionMatchLimitsAcrossRules(t *testing.T) {
 				return apiruntime.ExpressionMatch{Exact: slices.Repeat([]string{"allowed"}, n)}
 			}},
 			{"exp", "exp", 4096, func(n int) apiruntime.ExpressionMatch {
-				return apiruntime.ExpressionMatch{ExpressionRegex: apiruntime.ExpressionRegex{Expression: strings.Repeat("a", n)}}
+				return apiruntime.ExpressionMatch{Expression: strings.Repeat("a", n)}
 			}},
 			{"unicode", "exp", 4096, func(n int) apiruntime.ExpressionMatch {
-				return apiruntime.ExpressionMatch{Exact: []string{"allowed"}, ExpressionRegex: apiruntime.ExpressionRegex{Expression: strings.Repeat("界", n), Negate: true}}
+				return apiruntime.ExpressionMatch{Exact: []string{"allowed"}, Expression: strings.Repeat("界", n), Negate: true}
 			}},
 		} {
 			for _, n := range []int{tc.limit - 1, tc.limit, tc.limit + 1} {
@@ -96,9 +96,9 @@ func BenchmarkValidateExpressionMatchLimits(b *testing.B) {
 			{"exact", apiruntime.ExpressionMatch{Exact: []string{"allowed"}}, false},
 			{"exact-limit", apiruntime.ExpressionMatch{Exact: slices.Repeat([]string{"allowed"}, 64)}, false},
 			{"exact-oversized", apiruntime.ExpressionMatch{Exact: slices.Repeat([]string{"allowed"}, 65)}, true},
-			{"exp", apiruntime.ExpressionMatch{ExpressionRegex: apiruntime.ExpressionRegex{Expression: "^allowed$"}}, false},
-			{"exp-limit", apiruntime.ExpressionMatch{ExpressionRegex: apiruntime.ExpressionRegex{Expression: strings.Repeat("a", 4096)}}, false},
-			{"exp-oversized", apiruntime.ExpressionMatch{ExpressionRegex: apiruntime.ExpressionRegex{Expression: strings.Repeat("a", 4097)}}, true},
+			{"exp", apiruntime.ExpressionMatch{Expression: "^allowed$"}, false},
+			{"exp-limit", apiruntime.ExpressionMatch{Expression: strings.Repeat("a", 4096)}, false},
+			{"exp-oversized", apiruntime.ExpressionMatch{Expression: strings.Repeat("a", 4097)}, true},
 		} {
 			b.Run(fmt.Sprintf("rules=%d/%s", count, tc.name), func(b *testing.B) {
 				bodies := make([]*rules.NamespaceRuleBodyNamespace, count)

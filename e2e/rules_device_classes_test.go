@@ -48,21 +48,21 @@ var _ = Describe("DeviceClass namespace profiles", Label("tenant", "rules", "dev
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 			DeferCleanup(DeleteInBackground, obj)
 		}
-		policy := func(profile string, action rules.ActionType, matches ...rules.DeviceClassMatch) *rules.NamespaceRuleBodyTenant {
-			body := &rules.NamespaceRuleBodyTenant{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: action, Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: matches}}}}
+		policy := func(profile string, action rules.ActionType, matches ...rules.ClassMatch) *rules.NamespaceRuleBodyTenant {
+			body := &rules.NamespaceRuleBodyTenant{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: action, Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: rules.DeviceClassEnforcement{Device: matches}}}}}
 			if profile != "" {
 				body.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"dra-profile": profile}}
 			}
 			return body
 		}
 		a := &capsulev1beta2.Tenant{Name: prefix + "-a", Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-a"}}, Rules: []*rules.NamespaceRuleBodyTenant{
-			policy("named", rules.ActionTypeDeny, rules.DeviceClassMatch{Expression: "^" + prefix + "-"}),
-			policy("named", rules.ActionTypeAllow, rules.DeviceClassMatch{Exact: classes[:1]}),
-			policy("selected", rules.ActionTypeAllow, rules.DeviceClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"dra-pool": prefix + "-a"}}}),
-			policy("named", rules.ActionTypeAudit, rules.DeviceClassMatch{Exact: []string{classes[0], classes[2]}}),
+			policy("named", rules.ActionTypeDeny, rules.ClassMatch{Expression: "^" + prefix + "-"}),
+			policy("named", rules.ActionTypeAllow, rules.ClassMatch{Exact: classes[:1]}),
+			policy("selected", rules.ActionTypeAllow, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"dra-pool": prefix + "-a"}}}),
+			policy("named", rules.ActionTypeAudit, rules.ClassMatch{Exact: []string{classes[0], classes[2]}}),
 			{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Metadata: []rules.MetadataRule{{APIGroups: []string{resources.GroupName}, Kinds: []string{kind}, Labels: map[string]rules.MetadataValueRule{"dra-denied": {Values: []apiruntime.ExpressionMatch{{Exact: []string{"true"}}}}}}}}}},
 		}}}
-		b := &capsulev1beta2.Tenant{Name: prefix + "-b", Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-b"}}, Rules: []*rules.NamespaceRuleBodyTenant{policy("", rules.ActionTypeAllow, rules.DeviceClassMatch{Exact: classes[2:]})}}}
+		b := &capsulev1beta2.Tenant{Name: prefix + "-b", Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-b"}}, Rules: []*rules.NamespaceRuleBodyTenant{policy("", rules.ActionTypeAllow, rules.ClassMatch{Exact: classes[2:]})}}}
 		for _, tnt := range []*capsulev1beta2.Tenant{a, b} {
 			Expect(k8sClient.Create(ctx, tnt)).To(Succeed())
 			DeferCleanup(DeleteInBackground, tnt)
@@ -250,10 +250,10 @@ var _ = Describe("DeviceClass namespace profiles", Label("tenant", "rules", "dev
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(a), current); err != nil {
 				return err
 			}
-			current.Spec.Rules[2].Enforce.Devices.Classes = []rules.DeviceClassMatch{{Exact: classes[1:2]}}
+			current.Spec.Rules[2].Enforce.Devices.Classes.Device = []rules.ClassMatch{{Exact: classes[1:2]}}
 			return k8sClient.Update(ctx, current)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
-		changed := policy("selected", rules.ActionTypeAllow, rules.DeviceClassMatch{Exact: classes[1:2]})
+		changed := policy("selected", rules.ActionTypeAllow, rules.ClassMatch{Exact: classes[1:2]})
 		waitProfile(selected, changed, a.Spec.Rules[4])
 		create(ownerA, claim(selected, draExactRequests(classes[1])))
 		deny(ownerA, claim(selected, draExactRequests(classes[0])), "not allowed")
@@ -309,8 +309,8 @@ var _ = Describe("DeviceClass namespace profiles", Label("tenant", "rules", "dev
 			}
 		}, 6*time.Second, defaultPollInterval).Should(Succeed())
 		By("rejecting invalid policy while valid tenants are present")
-		invalid := &capsulev1beta2.Tenant{Name: prefix + "-invalid", Spec: capsulev1beta2.TenantSpec{Owners: a.Spec.Owners, Rules: []*rules.NamespaceRuleBodyTenant{policy("", rules.ActionTypeAllow, rules.DeviceClassMatch{Expression: "["})}}}
-		Expect(k8sClient.Create(ctx, invalid)).To(MatchError(ContainSubstring("enforce.devices.classes[0].exp")))
+		invalid := &capsulev1beta2.Tenant{Name: prefix + "-invalid", Spec: capsulev1beta2.TenantSpec{Owners: a.Spec.Owners, Rules: []*rules.NamespaceRuleBodyTenant{policy("", rules.ActionTypeAllow, rules.ClassMatch{Expression: "["})}}}
+		Expect(k8sClient.Create(ctx, invalid)).To(MatchError(ContainSubstring("enforce.devices.classes.device[0].exp")))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(invalid), invalid))).To(BeTrue())
 	}, Entry("ResourceClaim", "ResourceClaim"), Entry("ResourceClaimTemplate", "ResourceClaimTemplate"))
 })

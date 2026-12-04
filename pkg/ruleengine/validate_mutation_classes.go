@@ -36,3 +36,22 @@ func validateClassMutation(path string, classes rules.WorkloadClassMutation) err
 
 	return nil
 }
+
+// validateClassMutationName validates rendered names without reading class objects.
+func validateClassMutationName(path, name string) error {
+	if name == "" {
+		return nil
+	}
+
+	if utf8.RuneCountInString(name) > 4096 {
+		return fmt.Errorf("%s: at most 4096 characters are supported", path)
+	}
+
+	if !strings.Contains(name, "{{") {
+		if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+			return fmt.Errorf("%s: invalid class name %q: %s", path, name, strings.Join(errs, "; "))
+		}
+	}
+
+	return nil
+}

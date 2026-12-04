@@ -3,18 +3,20 @@
 
 package rules
 
-// DeviceMutation supplies DeviceClass defaults on ResourceClaim and
-// ResourceClaimTemplate creation. It never replaces an explicit class name.
+// DeviceMutation supplies DeviceClass defaults on claim and template creation.
 // +kubebuilder:object:generate=true
 type DeviceMutation struct {
-	// Class fills an omitted, null, or empty deviceClassName in each existing
-	// exactly request and firstAvailable alternative. Explicit names and request
-	// structure are preserved. The first applicable default wins. Supports merge
-	// only; replace is rejected to preserve scheduler-selected allocations.
-	// Omitted or null supplies no default. Tenant and Namespace templates are
-	// supported; rendered names must satisfy native DeviceClass name validation.
+	// Classes supplies defaults without replacing explicit class names.
+	// +optional
+	Classes DeviceClassMutation `json:"classes,omitzero"`
+}
+
+// DeviceClassMutation defaults every existing exactly request and firstAvailable alternative. Only merge is supported. Names support Tenant and Namespace templates.
+// +kubebuilder:object:generate=true
+type DeviceClassMutation struct {
+	// Device fills an omitted, null or empty deviceClassName. The first applicable default wins.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=4096
-	Class string `json:"class,omitempty"`
+	Device string `json:"device,omitempty"`
 }

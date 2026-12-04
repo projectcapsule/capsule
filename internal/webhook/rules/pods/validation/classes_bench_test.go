@@ -44,7 +44,7 @@ func classBench(b *testing.B, kind classKind, tenants, count int, mode string) (
 	for i := range tenants {
 		name := fmt.Sprintf("tenant-%d", i)
 		silver := classNames(name + "-silver")
-		gold := rules.WorkloadClassMatch{Expression: "^" + name + "-(gold|platinum)$"}
+		gold := rules.ClassMatch{Expression: "^" + name + "-(gold|platinum)$"}
 
 		var body *rules.NamespaceRuleBodyNamespace
 
@@ -221,7 +221,7 @@ func BenchmarkWorkloadClassKindsAdmission(b *testing.B) {
 
 					for i := range tenants {
 						name := fmt.Sprintf("tenant-%d", i)
-						match := rules.WorkloadClassMatch{Expression: "^" + name + "-(gold|platinum)$"}
+						match := rules.ClassMatch{Expression: "^" + name + "-(gold|platinum)$"}
 
 						if mode == "allow-selector" {
 							match = classLabels("tenant", name)
@@ -233,7 +233,7 @@ func BenchmarkWorkloadClassKindsAdmission(b *testing.B) {
 
 						for _, kind := range classKinds {
 							objects = append(objects, kind.class(name+"-gold", map[string]string{"tenant": name}))
-							kind.rule(&body.Enforce.Workloads.Classes, []rules.WorkloadClassMatch{classNames(name + "-silver"), match})
+							kind.rule(&body.Enforce.Workloads.Classes, []rules.ClassMatch{classNames(name + "-silver"), match})
 							kind.assign(pod, name+"-gold")
 						}
 

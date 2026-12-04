@@ -6,14 +6,15 @@ package mutation
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/projectcapsule/capsule/internal/cache"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/rules"
 	"github.com/projectcapsule/capsule/pkg/ruleengine"
 	"github.com/projectcapsule/capsule/pkg/runtime/events"
-	"github.com/stretchr/testify/require"
-	admissionv1 "k8s.io/api/admission/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func ingressClassObject(kind rules.IngressType) *unstructured.Unstructured {
@@ -30,7 +31,13 @@ func ingressClassObject(kind rules.IngressType) *unstructured.Unstructured {
 }
 
 func ingressClassMutation(kind rules.IngressType, action rules.MutationAction, name string) rules.NamespaceRuleMutation {
-	return rules.NamespaceRuleMutation{Action: action, Ingress: rules.IngressMutation{Types: []rules.IngressType{kind}, Class: name}}
+	classes := rules.IngressClassMutation{}
+	if kind == rules.IngressTypeIngress {
+		classes.Ingress = name
+	} else if kind == rules.IngressTypeGateway {
+		classes.Gateway = name
+	}
+	return rules.NamespaceRuleMutation{Action: action, Ingress: rules.IngressMutation{Classes: classes}}
 }
 
 func TestMutateIngressClasses(t *testing.T) {

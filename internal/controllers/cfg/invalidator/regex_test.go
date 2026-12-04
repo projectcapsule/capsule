@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -19,7 +18,7 @@ import (
 	"github.com/projectcapsule/capsule/pkg/api/runtime"
 )
 
-func TestPlacementAndDeviceRegexCacheRebuild(t *testing.T) {
+func TestPlacementAndClassRegexCacheRebuild(t *testing.T) {
 	t.Parallel()
 	var expressions []runtime.ExpressionRegex
 	expression := func() *rules.PlacementExpressionMatch {
@@ -41,9 +40,22 @@ func TestPlacementAndDeviceRegexCacheRebuild(t *testing.T) {
 			LabelSelector: &rules.PlacementLabelSelectorMatch{Requirements: requirement()}, NamespaceSelector: &rules.PlacementLabelSelectorMatch{Requirements: requirement()},
 		}}},
 	}}}
-	body.Enforce.Devices.Classes = []rules.DeviceClassMatch{
-		{ExpressionRegex: expression().ExpressionRegex},
+	body.Enforce.Devices.Classes.Device = []rules.ClassMatch{
+		{Expression: expression().Expression},
 		{Exact: []string{"exact-only"}},
+	}
+	for _, classes := range []*[]rules.ClassMatch{
+		&body.Enforce.Storage.Classes.Storage,
+		&body.Enforce.Storage.Classes.Attributes,
+		&body.Enforce.Storage.Classes.Snapshot,
+		&body.Enforce.Workloads.Classes.Priority,
+		&body.Enforce.Workloads.Classes.Runtime,
+		&body.Enforce.Ingress.Classes.Ingress,
+		&body.Enforce.Ingress.Classes.Gateway,
+	} {
+		expr := expression().Expression
+		expressions[len(expressions)-1].Negate = true
+		*classes = []rules.ClassMatch{{Expression: expr, Negate: true}}
 	}
 	body.Enforce.Workloads.Placement.Schedulers = []runtime.ExpressionMatch{{ExpressionRegex: expression().ExpressionRegex}}
 	body.Enforce.Workloads.Schedulers = []runtime.ExpressionMatch{
@@ -55,7 +67,7 @@ func TestPlacementAndDeviceRegexCacheRebuild(t *testing.T) {
 	if err := capsulev1beta2.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	status := &capsulev1beta2.RuleStatus{ObjectMeta: metav1.ObjectMeta{Name: "rules", Namespace: "tenant-a"}, Spec: []*rules.NamespaceRuleBodyNamespace{nil, {Mutate: []rules.NamespaceRuleMutation{{}}}, body}}
+	status := &capsulev1beta2.RuleStatus{Name: "rules", Namespace: "tenant-a", Spec: []*rules.NamespaceRuleBodyNamespace{nil, {Mutate: []rules.NamespaceRuleMutation{{}}}, body}}
 	status.Status.Rules = []*rules.NamespaceRuleBodyNamespace{body.DeepCopy()}
 	other := status.DeepCopy()
 	other.Namespace = "tenant-b"
@@ -65,7 +77,7 @@ func TestPlacementAndDeviceRegexCacheRebuild(t *testing.T) {
 	if _, _, err := r.RegexCache.GetOrCompile(stale); err != nil {
 		t.Fatal(err)
 	}
-	for pass := 0; pass < 2; pass++ {
+	for range 2 {
 		if err := r.rebuildRegexCache(context.Background(), logr.Discard()); err != nil {
 			t.Fatal(err)
 		}

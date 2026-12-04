@@ -87,7 +87,7 @@ var _ = Describe("PriorityClass default namespace profiles", Label("tenant", "ru
 					}),
 					priorityClassProfile([]string{"merge", "replace"}, &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 						Action:    rules.ActionTypeDeny,
-						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Priority: []rules.WorkloadClassMatch{{Exact: []string{forbidden.Name}}}}},
+						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Priority: []rules.ClassMatch{{Exact: []string{forbidden.Name}}}}},
 					}}),
 					priorityClassProfile([]string{"missing"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{priorityClassDefault(rules.MutationActionMerge, prefix+"-absent")}}),
 				},
@@ -264,7 +264,7 @@ var _ = Describe("PriorityClass default namespace profiles", Label("tenant", "ru
 // Only one PriorityClass can be the cluster's global default, and it is assigned
 // to every Pod without a class, so this spec must not run next to others.
 var _ = Describe("PriorityClass defaults with a cluster global default", Serial, Label("tenant", "rules", "workloads", "mutation", "priorityclass", "priority-class-defaults", "skip-on-openshift"), func() {
-	It("treats the class Kubernetes assigned as omitted and still enforces it", func() {
+	It("preserves native defaults on merge and explicitly replaces them when configured", func() {
 		ctx := context.Background()
 		prefix := "e2e-pc-global-" + rand.String(8)
 
@@ -281,10 +281,10 @@ var _ = Describe("PriorityClass defaults with a cluster global default", Serial,
 		tnt := &capsulev1beta2.Tenant{Name: prefix, Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{
 			Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix}},
 			Rules: []*rules.NamespaceRuleBodyTenant{
-				priorityClassProfile([]string{"merge"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{priorityClassDefault(rules.MutationActionMerge, tenantDefault.Name)}}),
+				priorityClassProfile([]string{"merge"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{priorityClassDefault(rules.MutationActionReplace, tenantDefault.Name)}}),
 				priorityClassProfile([]string{"merge", "strict"}, &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 					Action:    rules.ActionTypeAllow,
-					Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Priority: []rules.WorkloadClassMatch{{Exact: []string{tenantDefault.Name}}}}},
+					Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Priority: []rules.ClassMatch{{Exact: []string{tenantDefault.Name}}}}},
 				}}),
 			},
 		}}

@@ -38,7 +38,7 @@ var _ = Describe("DeviceClass default namespace profiles", Label("tenant", "rule
 		profile := func(name string, defaults ...string) *rules.NamespaceRuleBodyTenant {
 			body := &rules.NamespaceRuleBodyTenant{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"device-profile": name}}, NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{}}
 			for _, class := range defaults {
-				body.Mutate = append(body.Mutate, rules.NamespaceRuleMutation{Conditions: condition, Devices: rules.DeviceMutation{Class: class}})
+				body.Mutate = append(body.Mutate, rules.NamespaceRuleMutation{Conditions: condition, Devices: rules.DeviceMutation{Classes: rules.DeviceClassMutation{Device: class}}})
 			}
 			return body
 		}
@@ -55,7 +55,7 @@ var _ = Describe("DeviceClass default namespace profiles", Label("tenant", "rule
 				{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Metadata: []rules.MetadataRule{{APIGroups: []string{resources.GroupName}, Kinds: []string{"ResourceClaim", "ResourceClaimTemplate"}, Labels: map[string]rules.MetadataValueRule{"default-stage": {Default: new("metadata-first"), Values: []apiruntime.ExpressionMatch{{Exact: []string{"metadata-first"}}}}}}}}}},
 				profile("gpu", "{{ .tenant.metadata.name }}-gpu", "{{ .tenant.metadata.name }}-cpu"),
 				profile("cpu", "{{ .tenant.metadata.name }}-cpu"),
-				{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: []rules.DeviceClassMatch{{Exact: []string{name + "-gpu", name + "-cpu"}}}}}}},
+				{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: rules.DeviceClassEnforcement{Device: []rules.ClassMatch{{Exact: []string{name + "-gpu", name + "-cpu"}}}}}}}},
 			}}}
 			Expect(k8sClient.Create(ctx, tnt)).To(Succeed())
 			DeferCleanup(DeleteInBackground, tnt)
@@ -74,8 +74,8 @@ var _ = Describe("DeviceClass default namespace profiles", Label("tenant", "rule
 				var actual []string
 				for _, body := range status.Status.Rules {
 					for _, mutation := range body.Mutate {
-						if mutation.Devices.Class != "" {
-							actual = append(actual, mutation.Devices.Class)
+						if mutation.Devices.Classes.Device != "" {
+							actual = append(actual, mutation.Devices.Classes.Device)
 						}
 					}
 				}
@@ -230,7 +230,7 @@ var _ = Describe("DeviceClass default namespace profiles", Label("tenant", "rule
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(tenants[0]), current); err != nil {
 				return err
 			}
-			current.Spec.Rules[1].Mutate[0].Devices.Class = cpuA
+			current.Spec.Rules[1].Mutate[0].Devices.Classes.Device = cpuA
 			return k8sClient.Update(ctx, current)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		waitProfile(gpuNS, cpuA, cpuA)
@@ -282,25 +282,25 @@ var _ = Describe("DeviceClass default namespace profiles", Label("tenant", "rule
 				if replace {
 					mutation.Action = rules.MutationActionReplace
 				} else {
-					mutation.Devices.Class = "bad/name"
+					mutation.Devices.Classes.Device = "bad/name"
 				}
 				err := k8sClient.Update(ctx, current)
 				if err == nil {
 					StopTrying("an invalid DeviceClass mutation was accepted").Now()
 				}
-				g.Expect(err).To(MatchError(ContainSubstring("devices.class")))
+				g.Expect(err).To(MatchError(ContainSubstring("devices.classes.device")))
 			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		}
 		storedTenant := &capsulev1beta2.Tenant{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tenants[0]), storedTenant)).To(Succeed())
-		Expect(storedTenant.Spec.Rules[1].Mutate[0].Devices.Class).To(Equal(cpuA))
+		Expect(storedTenant.Spec.Rules[1].Mutate[0].Devices.Classes.Device).To(Equal(cpuA))
 		Expect(storedTenant.Spec.Rules[1].Mutate[0].Action).To(Equal(rules.MutationActionMerge))
 		Eventually(func() error {
 			current := &capsulev1beta2.Tenant{}
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(tenants[0]), current); err != nil {
 				return err
 			}
-			current.Spec.Rules[1].Mutate[0].Devices.Class = gpuB
+			current.Spec.Rules[1].Mutate[0].Devices.Classes.Device = gpuB
 			return k8sClient.Update(ctx, current)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		waitProfile(gpuNS, gpuB, cpuA)

@@ -63,7 +63,7 @@ var _ = Describe("RuntimeClass namespace profiles", Label("tenant", "rules", "wo
 			DeferCleanup(DeleteInBackground, class)
 		}
 
-		policy := func(profile string, action rules.ActionType, targets []rules.WorkloadValidationTarget, matches ...rules.WorkloadClassMatch) *rules.NamespaceRuleBodyTenant {
+		policy := func(profile string, action rules.ActionType, targets []rules.WorkloadValidationTarget, matches ...rules.ClassMatch) *rules.NamespaceRuleBodyTenant {
 			body := &rules.NamespaceRuleBodyTenant{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 				Action:    action,
 				Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Targets: targets, Classes: rules.WorkloadClassEnforcement{Runtime: matches}},
@@ -76,11 +76,11 @@ var _ = Describe("RuntimeClass namespace profiles", Label("tenant", "rules", "wo
 		}
 
 		a := &capsulev1beta2.Tenant{Name: prefix + "-a", Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-a"}}, Rules: []*rules.NamespaceRuleBodyTenant{
-			policy("named", rules.ActionTypeDeny, nil, rules.WorkloadClassMatch{Expression: "^" + prefix + "-"}),
-			policy("named", rules.ActionTypeAllow, nil, rules.WorkloadClassMatch{Exact: []string{sandboxed}}),
-			policy("named", rules.ActionTypeAudit, nil, rules.WorkloadClassMatch{Exact: []string{sandboxed, plain}}),
-			policy("selected", rules.ActionTypeAllow, nil, rules.WorkloadClassMatch{MatchLabels: isolated}),
-			policy("templates", rules.ActionTypeAllow, []rules.WorkloadValidationTarget{rules.ValidatePod, rules.ValidateDeployment}, rules.WorkloadClassMatch{Exact: []string{standard}}),
+			policy("named", rules.ActionTypeDeny, nil, rules.ClassMatch{Expression: "^" + prefix + "-"}),
+			policy("named", rules.ActionTypeAllow, nil, rules.ClassMatch{Exact: []string{sandboxed}}),
+			policy("named", rules.ActionTypeAudit, nil, rules.ClassMatch{Exact: []string{sandboxed, plain}}),
+			policy("selected", rules.ActionTypeAllow, nil, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: isolated}}),
+			policy("templates", rules.ActionTypeAllow, []rules.WorkloadValidationTarget{rules.ValidatePod, rules.ValidateDeployment}, rules.ClassMatch{Exact: []string{standard}}),
 			// An unrelated conditional rule that matches every Pod of this spec: it must
 			// not make updates check a class they keep.
 			{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"rc-profile": "named"}}, NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
@@ -90,7 +90,7 @@ var _ = Describe("RuntimeClass namespace profiles", Label("tenant", "rules", "wo
 			}}},
 		}}}
 		b := &capsulev1beta2.Tenant{Name: prefix + "-b", Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-b"}}, Rules: []*rules.NamespaceRuleBodyTenant{
-			policy("", rules.ActionTypeAllow, nil, rules.WorkloadClassMatch{Exact: []string{plain}}),
+			policy("", rules.ActionTypeAllow, nil, rules.ClassMatch{Exact: []string{plain}}),
 		}}}
 		// The legacy Tenant policy admits fewer classes than the rule of this tenant.
 		// It needs the selector: a legacy list of names alone matches every class.
@@ -98,7 +98,7 @@ var _ = Describe("RuntimeClass namespace profiles", Label("tenant", "rules", "wo
 			Owners:         rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-legacy"}},
 			RuntimeClasses: &api.DefaultAllowedListSpec{MatchLabels: isolated},
 			Rules: []*rules.NamespaceRuleBodyTenant{
-				policy("", rules.ActionTypeAllow, nil, rules.WorkloadClassMatch{Exact: []string{sandboxed, standard}}),
+				policy("", rules.ActionTypeAllow, nil, rules.ClassMatch{Exact: []string{sandboxed, standard}}),
 			},
 		}}
 
@@ -329,19 +329,19 @@ var _ = Describe("RuntimeClass namespace profiles", Label("tenant", "rules", "wo
 		Eventually(func(g Gomega) {
 			current := &capsulev1beta2.Tenant{}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), current)).To(Succeed())
-			current.Spec.Rules[1].Enforce.Workloads.Classes.Runtime = []rules.WorkloadClassMatch{{}}
+			current.Spec.Rules[1].Enforce.Workloads.Classes.Runtime = []rules.ClassMatch{{}}
 
 			err := k8sClient.Update(ctx, current)
 			if err == nil {
 				Fail("an empty runtime class matcher was accepted")
 			}
 
-			g.Expect(err).To(MatchError(And(ContainSubstring("workloads.classes.runtime[0]"), ContainSubstring("at least one of exact, exp, matchLabels or matchExpressions must be set"))))
+			g.Expect(err).To(MatchError(And(ContainSubstring("workloads.classes.runtime[0]"), ContainSubstring("at least one of exact, exp or selector must be set; negate requires a name criterion"))))
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 
 		storedTenant := &capsulev1beta2.Tenant{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), storedTenant)).To(Succeed())
-		Expect(storedTenant.Spec.Rules[1].Enforce.Workloads.Classes.Runtime).To(Equal([]rules.WorkloadClassMatch{{Exact: []string{sandboxed}}}))
+		Expect(storedTenant.Spec.Rules[1].Enforce.Workloads.Classes.Runtime).To(Equal([]rules.ClassMatch{{Exact: []string{sandboxed}}}))
 
 		By("applying a changed rule to new Pods while existing Pods stay updatable next to a conditional rule")
 		Eventually(func() error {
@@ -350,14 +350,14 @@ var _ = Describe("RuntimeClass namespace profiles", Label("tenant", "rules", "wo
 				return err
 			}
 
-			current.Spec.Rules[1].Enforce.Workloads.Classes.Runtime = []rules.WorkloadClassMatch{{Exact: []string{standard}}}
+			current.Spec.Rules[1].Enforce.Workloads.Classes.Runtime = []rules.ClassMatch{{Exact: []string{standard}}}
 
 			return k8sClient.Update(ctx, current)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		TenantReady(a, metav1.ConditionTrue, defaultTimeoutInterval)
 		waitWorkloadClassProfile(ctx, named, func(g Gomega, bodies []*rules.NamespaceRuleBodyNamespace) {
 			g.Expect(bodies).To(HaveLen(4))
-			g.Expect(bodies[1].Enforce.Workloads.Classes.Runtime).To(Equal([]rules.WorkloadClassMatch{{Exact: []string{standard}}}))
+			g.Expect(bodies[1].Enforce.Workloads.Classes.Runtime).To(Equal([]rules.ClassMatch{{Exact: []string{standard}}}))
 		})
 		create(ownerA, pod(named, standard))
 		deny(ownerA, pod(named, sandboxed), "is denied by namespace rule")

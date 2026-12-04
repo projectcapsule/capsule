@@ -54,13 +54,11 @@ var _ = Describe("VolumeSnapshot class rules", Label("tenant", "rules", "storage
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"snapshot-profile": prefix}},
 			NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 				Action: rules.ActionTypeAllow,
-				Storage: rules.NamespaceRuleEnforceStorageBody{
-					Targets: []rules.StorageValidationTarget{rules.StorageTargetVolumeSnapshot},
-					Classes: []rules.StorageClassMatch{
-						{Exact: []string{className("silver")}},
-						{Expression: "^" + prefix + "-csi-"},
-						{MatchLabels: map[string]string{"snapshot-tier": "customer"}},
-					},
+				Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Snapshot: []rules.ClassMatch{
+					{Exact: []string{className("silver")}},
+					{Expression: "^" + prefix + "-csi-"},
+					{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"snapshot-tier": "customer"}}},
+				}},
 				},
 			}},
 		}
@@ -68,7 +66,7 @@ var _ = Describe("VolumeSnapshot class rules", Label("tenant", "rules", "storage
 			Audience: []rules.Audience{{Kind: rules.AudienceKindCustom, Name: string(rules.CustomAudienceTenantOwner)}},
 			Enforce: &rules.NamespaceRuleEnforceBody{
 				Action:  rules.ActionTypeDeny,
-				Storage: rules.NamespaceRuleEnforceStorageBody{Classes: []rules.StorageClassMatch{{Exact: []string{className("gold")}}}},
+				Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Snapshot: []rules.ClassMatch{{Exact: []string{className("gold")}}}}},
 			},
 		}}
 
@@ -122,7 +120,7 @@ var _ = Describe("VolumeSnapshot class rules", Label("tenant", "rules", "storage
 				g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
 				g.Expect(status.Status.Rules).To(HaveLen(count))
 				if count > 0 {
-					g.Expect(status.Status.Rules[0].Enforce.Storage.Classes).To(HaveLen(classes))
+					g.Expect(status.Status.Rules[0].Enforce.Storage.Classes.Snapshot).To(HaveLen(classes))
 				}
 			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		}
@@ -255,7 +253,7 @@ var _ = Describe("VolumeSnapshot class rules", Label("tenant", "rules", "storage
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(a), current); err != nil {
 				return err
 			}
-			current.Spec.Rules[0].Enforce.Storage.Classes = allow.Enforce.Storage.Classes[1:]
+			current.Spec.Rules[0].Enforce.Storage.Classes.Snapshot = allow.Enforce.Storage.Classes.Snapshot[1:]
 			return k8sClient.Update(ctx, current)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		TenantReady(a, metav1.ConditionTrue, defaultTimeoutInterval)
@@ -285,5 +283,31 @@ var _ = Describe("VolumeSnapshot class rules", Label("tenant", "rules", "storage
 		profileReady(open, 1, 2)
 		reject(ownerA, snapshot(open, "bronze-again", new(className("bronze"))), notAllowed("bronze"))
 		admit(ownerA, snapshot(open, "labels", new(className("gold"))))
+		By("defaulting dynamic snapshots through the namespace profile")
+		Eventually(func() error {
+			current := &capsule.Tenant{}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(a), current); err != nil {
+				return err
+			}
+			current.Spec.Rules[0].Mutate = []rules.NamespaceRuleMutation{{Storage: rules.StorageMutation{Classes: rules.StorageClassMutation{Snapshot: className("gold")}}}}
+			return k8sClient.Update(ctx, current)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		Eventually(func(g Gomega) {
+			status := &capsule.RuleStatus{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: restricted.Name, Name: meta.NameForManagedRuleStatus()}, status)).To(Succeed())
+			g.Expect(status.Status.ObservedGeneration).To(Equal(status.Generation))
+			g.Expect(status.Status.Rules).To(HaveLen(1))
+			g.Expect(status.Status.Rules[0].Mutate).To(HaveLen(1))
+			g.Expect(status.Status.Rules[0].Mutate[0].Storage.Classes.Snapshot).To(Equal(className("gold")))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		assignedSnapshot := snapshot(restricted, "assigned-snapshot", nil)
+		admit(ownerA, assignedSnapshot)
+		Eventually(func(g Gomega) {
+			stored := &snapshotv1.VolumeSnapshot{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(assignedSnapshot), stored)).To(Succeed())
+			g.Expect(stored.Spec.VolumeSnapshotClassName).To(Equal(new(className("gold"))))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		reject(ownerA, snapshot(restricted, "explicit-forbidden", new(className("bronze"))), notAllowed("bronze"))
+
 	})
 })

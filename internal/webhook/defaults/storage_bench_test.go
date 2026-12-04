@@ -37,6 +37,7 @@ func BenchmarkPVCStorageClassDefaults(b *testing.B) {
 		// defaults growing the indexed lookup, so the cluster holds exactly
 		// the number of tenants in the label.
 		objects := append([]client.Object{solarTenant()}, storageClasses()...)
+		objects = append(objects, storageNamespaceFixtures(solarTenant())...)
 		for i := range tenants - 1 {
 			objects = append(objects, storageTenant(
 				fmt.Sprintf("unrelated-%d", i),

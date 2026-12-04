@@ -18,6 +18,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -25,6 +26,7 @@ import (
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/pkg/api"
+	"github.com/projectcapsule/capsule/pkg/api/meta"
 	tenantindex "github.com/projectcapsule/capsule/pkg/runtime/indexers/tenant"
 )
 
@@ -78,6 +80,7 @@ func newStorageClient(tb testing.TB, scheme *runtime.Scheme, funcs *interceptor.
 func storageTenant(name string, classes *api.DefaultAllowedListSpec, namespaces ...string) *capsulev1beta2.Tenant {
 	return &capsulev1beta2.Tenant{
 		Name:   name,
+		UID:    types.UID(name),
 		Spec:   capsulev1beta2.TenantSpec{StorageClasses: classes},
 		Status: capsulev1beta2.TenantStatus{Namespaces: namespaces},
 	}
@@ -90,12 +93,24 @@ func storageClass(name string, annotations map[string]string) *storagev1.Storage
 // storageFixtures returns tenants with distinct defaults and the classes they
 // reference, so a result that leaks between tenants changes the outcome.
 func storageFixtures() []client.Object {
-	return append([]client.Object{
+	objects := []client.Object{
 		solarTenant(),
 		storageTenant("wind", &api.DefaultAllowedListSpec{Default: "wind-gold"}, "wind-prod"),
 		storageTenant("oil", &api.DefaultAllowedListSpec{Exact: []string{"oil-only"}}, "oil-prod"),
 		storageTenant("gas", nil, "gas-prod"),
-	}, storageClasses()...)
+	}
+	for _, obj := range objects {
+		objects = append(objects, storageNamespaceFixtures(obj.(*capsulev1beta2.Tenant))...)
+	}
+	return append(objects, storageClasses()...)
+}
+
+func storageNamespaceFixtures(tnt *capsulev1beta2.Tenant) []client.Object {
+	objects := make([]client.Object, 0, len(tnt.Status.Namespaces))
+	for _, name := range tnt.Status.Namespaces {
+		objects = append(objects, &corev1.Namespace{Name: name, Labels: map[string]string{meta.TenantLabel: tnt.Name}, OwnerReferences: []metav1.OwnerReference{{APIVersion: capsulev1beta2.GroupVersion.String(), Kind: "Tenant", Name: tnt.Name, UID: tnt.UID}}})
+	}
+	return objects
 }
 
 func solarTenant() *capsulev1beta2.Tenant {
@@ -193,7 +208,7 @@ func TestPVCStorageClassDefaults(t *testing.T) {
 		namespace string
 		class     *string
 		want      *string
-		// gets counts the StorageClass reads, lists the tenant lookups.
+		// gets counts class reads; CREATE also resolves the effective namespace profile.
 		gets, lists int64
 	}{
 		{name: "omitted class gets the tenant default", namespace: "solar-prod", want: new("solar-gold"), lists: 1},
@@ -232,8 +247,12 @@ func TestPVCStorageClassDefaults(t *testing.T) {
 					t.Fatalf("expected storage class %q, got %v", *tc.want, got)
 				}
 
-				if gets, lists := c.gets.Load(), c.lists.Load(); gets != tc.gets || lists != tc.lists {
-					t.Fatalf("expected %d StorageClass gets and %d Tenant lists, got %d and %d", tc.gets, tc.lists, gets, lists)
+				wantGets := tc.gets
+				if operation == admissionv1.Create && (tc.namespace == "solar-prod" || tc.namespace == "solar-dev" || tc.namespace == "wind-prod") {
+					wantGets += 3
+				}
+				if gets, lists := c.gets.Load(), c.lists.Load(); gets != wantGets || lists != tc.lists {
+					t.Fatalf("expected %d gets and %d indexed Tenant lists, got %d and %d", wantGets, tc.lists, gets, lists)
 				}
 			})
 		}
