@@ -3,22 +3,30 @@
 
 package rules
 
-// StorageMutation supplies storage defaults on PersistentVolumeClaim creation.
+// StorageMutation supplies class assignments on claim and dynamic snapshot creation.
 // +kubebuilder:object:generate=true
 type StorageMutation struct {
-	// AttributeClass sets spec.volumeAttributesClassName on PersistentVolumeClaim
-	// creation, including the claims the StatefulSet and ephemeral volume
-	// controllers create from templates under their own identity. Merge fills an
-	// omitted or null class and keeps an empty one, which chooses no class, as
-	// an empty storageClassName opts out of the default StorageClass. The first
-	// applicable merge wins. Replace always sets the class. Updates never change
-	// the class, since a new class modifies the volume. Capsule neither reads nor
-	// creates the VolumeAttributesClass; Kubernetes keeps a claim whose class
-	// doesn't exist pending until it does. Omitted or null leaves the claim
-	// unchanged. Tenant and Namespace templates are supported; rendered names
-	// must satisfy native VolumeAttributesClass name validation.
+	// Classes assigns each storage class family independently.
+	// +optional
+	Classes StorageClassMutation `json:"classes,omitzero"`
+}
+
+// StorageClassMutation applies on CREATE only. Merge preserves every present value, including an explicit empty class; replace assigns the configured name. Names support Tenant and Namespace templates.
+// +kubebuilder:object:generate=true
+type StorageClassMutation struct {
+	// Storage sets PVC storageClassName. Native defaults already present count as set. Use replace to override them.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=4096
-	AttributeClass string `json:"attributeClass,omitempty"`
+	Storage string `json:"storage,omitempty"`
+	// Attributes sets PVC volumeAttributesClassName. Class existence is left to Kubernetes.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=4096
+	Attributes string `json:"attributes,omitempty"`
+	// Snapshot sets volumeSnapshotClassName on new dynamic snapshots. Pre-provisioned and group snapshots retain native behavior.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=4096
+	Snapshot string `json:"snapshot,omitempty"`
 }

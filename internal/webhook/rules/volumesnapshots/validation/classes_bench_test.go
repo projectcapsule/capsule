@@ -21,11 +21,11 @@ func benchCase(b *testing.B, tenants, count int, mode string) (*countingClient, 
 	b.Helper()
 
 	body := allowNames("silver")
-	body.Enforce.Storage.Classes = append(body.Enforce.Storage.Classes, rules.StorageClassMatch{Expression: "^csi-"})
+	body.Enforce.Storage.Classes.Snapshot = append(body.Enforce.Storage.Classes.Snapshot, rules.ClassMatch{Expression: "^csi-"})
 
 	switch mode {
 	case "allow-name-selector", "allow-selector":
-		body.Enforce.Storage.Classes = append(body.Enforce.Storage.Classes, customerClasses)
+		body.Enforce.Storage.Classes.Snapshot = append(body.Enforce.Storage.Classes.Snapshot, customerClasses)
 	case "no-class-rules":
 		body = &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Storage: rules.NamespaceRuleEnforceStorageBody{
 			Volumes: []rules.PersistentVolumeMatch{{Selector: &metav1.LabelSelector{}}},

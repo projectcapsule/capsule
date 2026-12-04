@@ -76,7 +76,7 @@ type classKind struct {
 	// is empty when an omitted class is never matched.
 	missing string
 	class   func(name string, labels map[string]string) client.Object
-	rule    func(*rules.WorkloadClassEnforcement, []rules.WorkloadClassMatch)
+	rule    func(*rules.WorkloadClassEnforcement, []rules.ClassMatch)
 	assign  func(*corev1.Pod, string)
 }
 
@@ -88,7 +88,7 @@ var classKinds = []classKind{
 		class: func(name string, labels map[string]string) client.Object {
 			return &schedulingv1.PriorityClass{Name: name, Labels: labels, Value: 1000}
 		},
-		rule:   func(c *rules.WorkloadClassEnforcement, matches []rules.WorkloadClassMatch) { c.Priority = matches },
+		rule:   func(c *rules.WorkloadClassEnforcement, matches []rules.ClassMatch) { c.Priority = matches },
 		assign: func(pod *corev1.Pod, class string) { pod.Spec.PriorityClassName = class },
 	},
 	{
@@ -98,7 +98,7 @@ var classKinds = []classKind{
 		class: func(name string, labels map[string]string) client.Object {
 			return &nodev1.RuntimeClass{Name: name, Labels: labels, Handler: "runc"}
 		},
-		rule: func(c *rules.WorkloadClassEnforcement, matches []rules.WorkloadClassMatch) { c.Runtime = matches },
+		rule: func(c *rules.WorkloadClassEnforcement, matches []rules.ClassMatch) { c.Runtime = matches },
 		assign: func(pod *corev1.Pod, class string) {
 			pod.Spec.RuntimeClassName = nil
 			if class != "" {
@@ -129,7 +129,7 @@ func (k classKind) fixture(tb testing.TB) *classReads {
 	).Build()}
 }
 
-func (k classKind) body(action rules.ActionType, classes ...rules.WorkloadClassMatch) *rules.NamespaceRuleBodyNamespace {
+func (k classKind) body(action rules.ActionType, classes ...rules.ClassMatch) *rules.NamespaceRuleBodyNamespace {
 	body := &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: action}}
 	k.rule(&body.Enforce.Workloads.Classes, classes)
 
@@ -171,12 +171,12 @@ func (k classKind) denied(class string) string {
 	return fmt.Sprintf("%s %q at %s is denied by namespace rule", k.set, class, k.path)
 }
 
-func classNames(names ...string) rules.WorkloadClassMatch {
-	return rules.WorkloadClassMatch{Exact: names}
+func classNames(names ...string) rules.ClassMatch {
+	return rules.ClassMatch{Exact: names}
 }
 
-func classLabels(key, value string) rules.WorkloadClassMatch {
-	return rules.WorkloadClassMatch{MatchLabels: map[string]string{key: value}}
+func classLabels(key, value string) rules.ClassMatch {
+	return rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{key: value}}}
 }
 
 func TestClassRules(t *testing.T) {
@@ -202,17 +202,17 @@ func TestClassRules(t *testing.T) {
 			{name: "unrelated rule", class: "gold", bodies: []*rules.NamespaceRuleBodyNamespace{{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Workloads: rules.NamespaceRuleEnforceWorkloadsBody{QoSClasses: []corev1.PodQOSClass{corev1.PodQOSBestEffort}}}}}},
 			{name: "pod without a class is not matched", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, classNames("gold"), customer)}},
 			{name: "allow exact", class: "gold", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, classNames("silver", "gold"))}},
-			{name: "allow expression", class: "gold", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.WorkloadClassMatch{Expression: "^(gold|silver)$"})}},
+			{name: "allow expression", class: "gold", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.ClassMatch{Expression: "^(gold|silver)$"})}},
 			{name: "allow selector", class: "gold", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, customer)}, reads: 1},
-			{name: "allow selector expression", class: "bronze", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.WorkloadClassMatch{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: metav1.LabelSelectorOpIn, Values: []string{"internal"}}}})}, reads: 1},
-			{name: "allow list rejects another name", class: "bronze", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, classNames("gold"), rules.WorkloadClassMatch{Expression: "^silver$"})},
+			{name: "allow selector expression", class: "bronze", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: metav1.LabelSelectorOpIn, Values: []string{"internal"}}}}})}, reads: 1},
+			{name: "allow list rejects another name", class: "bronze", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, classNames("gold"), rules.ClassMatch{Expression: "^silver$"})},
 				denied: kind.rejected("bronze") + ". " + kind.allowed + ": exact: gold, exp: ^silver$", events: []string{kind.forbidden}},
 			{name: "allow list rejects other labels", class: "silver", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, customer)},
 				denied: kind.rejected("silver") + ". " + kind.allowed + ": selector: env=customer", reads: 1, events: []string{kind.forbidden}},
 			{name: "missing class never matches a selector", class: "ghost", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, customer)},
-				denied: kind.rejected("ghost"), reads: 1, events: []string{kind.forbidden}},
+				denied: "cannot be resolved for class selector enforcement", reads: 1},
 			{name: "name decides before any selector", class: "gold", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, internal, customer, classNames("gold"))}},
-			{name: "criteria within an entry are ORed", class: "bronze", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.WorkloadClassMatch{Exact: []string{"gold"}, LabelSelector: internal.LabelSelector})}, reads: 1},
+			{name: "criteria within an entry are ORed", class: "bronze", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.ClassMatch{Exact: []string{"gold"}, Selector: internal.Selector})}, reads: 1},
 			{name: "several selectors read the class once", class: "silver", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, customer, internal), kind.body(rules.ActionTypeDeny, classLabels("tier", "gold"))},
 				denied: "is not allowed by namespace rule", reads: 1, events: []string{kind.forbidden}},
 			{name: "deny exact", class: "gold", bodies: []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeDeny, classNames("gold"))},
@@ -326,8 +326,8 @@ func TestWorkloadRulesDryRunEvents(t *testing.T) {
 // field and reads its own class object; neither grants or restricts the other.
 func TestClassRulesKeepKindsApart(t *testing.T) {
 	selected := rules.WorkloadClassEnforcement{
-		Priority: []rules.WorkloadClassMatch{classLabels("env", "customer")},
-		Runtime:  []rules.WorkloadClassMatch{classLabels("env", "internal")},
+		Priority: []rules.ClassMatch{classLabels("env", "customer")},
+		Runtime:  []rules.ClassMatch{classLabels("env", "internal")},
 	}
 
 	for _, tc := range []struct {
@@ -344,9 +344,9 @@ func TestClassRulesKeepKindsApart(t *testing.T) {
 		{name: "omitted classes are not matched", classes: selected},
 		{name: "omitted runtime class next to an allowed priority class", classes: selected, priority: "gold", reads: []string{"*v1.PriorityClass"}},
 		{name: "omitted priority class next to a rejected runtime class", classes: selected, runtime: "gold", denied: "runtime class", reads: []string{"*v1.RuntimeClass"}},
-		{name: "a priority list does not restrict the runtime class", classes: rules.WorkloadClassEnforcement{Priority: []rules.WorkloadClassMatch{classNames("gold")}}, priority: "gold", runtime: "bronze"},
-		{name: "a runtime list does not restrict the priority class", classes: rules.WorkloadClassEnforcement{Runtime: []rules.WorkloadClassMatch{classNames("gold")}}, priority: "bronze", runtime: "gold"},
-		{name: "a priority list does not allow a runtime class of the same name", classes: rules.WorkloadClassEnforcement{Priority: []rules.WorkloadClassMatch{classNames("gold")}, Runtime: []rules.WorkloadClassMatch{classNames("silver")}}, priority: "gold", runtime: "gold", denied: `runtime class "gold"`},
+		{name: "a priority list does not restrict the runtime class", classes: rules.WorkloadClassEnforcement{Priority: []rules.ClassMatch{classNames("gold")}}, priority: "gold", runtime: "bronze"},
+		{name: "a runtime list does not restrict the priority class", classes: rules.WorkloadClassEnforcement{Runtime: []rules.ClassMatch{classNames("gold")}}, priority: "bronze", runtime: "gold"},
+		{name: "a priority list does not allow a runtime class of the same name", classes: rules.WorkloadClassEnforcement{Priority: []rules.ClassMatch{classNames("gold")}, Runtime: []rules.ClassMatch{classNames("silver")}}, priority: "gold", runtime: "gold", denied: `runtime class "gold"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var objects []client.Object
@@ -428,7 +428,7 @@ func TestClassRulesInvalidExpression(t *testing.T) {
 	for _, kind := range classKinds {
 		t.Run(kind.name, func(t *testing.T) {
 			reader := kind.fixture(t)
-			bodies := []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.WorkloadClassMatch{Expression: "("}, classNames("gold"))}
+			bodies := []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.ClassMatch{Expression: "("}, classNames("gold"))}
 
 			response := PodRules(nil, nil, nil, nil).OnCreate(nil, reader, kind.pod("gold"), nil, events.NewDiscardRecorder(), &capsulev1beta2.Tenant{}, bodies)(t.Context(), admission.Request{})
 			require.NotNil(t, response)
@@ -827,6 +827,9 @@ func TestClassRulesControllerTemplates(t *testing.T) {
 					response := h.OnCreate(nil, reader, obj, nil, recorder, tenant, bodies)(t.Context(), req)
 					if tc.denied {
 						want := path + ": " + kind.rejected(tc.class)
+						if tc.class == "ghost" {
+							want = "cannot be resolved for class selector enforcement"
+						}
 						if tc.class == "" {
 							want = path + ": " + kind.set + " is required at " + kind.path + " because class rules target " + string(target)
 						}
@@ -834,7 +837,9 @@ func TestClassRulesControllerTemplates(t *testing.T) {
 						require.NotNil(t, response, tc.class)
 						require.False(t, response.Allowed)
 						require.Contains(t, response.Result.Message, want)
-						require.Same(t, obj, recorder.regarding, "events must concern the controller, not a synthetic Pod")
+						if tc.class != "ghost" {
+							require.Same(t, obj, recorder.regarding, "events must concern the controller, not a synthetic Pod")
+						}
 					} else {
 						require.Nil(t, response, tc.class)
 					}
@@ -905,7 +910,7 @@ func TestClassRulesConcurrentRequests(t *testing.T) {
 			regex, selectors := cache.NewRegexCache(), cache.NewLabelSelectorCache()
 			h := PodRules(regex, nil, selectors, nil)
 			reader := kind.fixture(t)
-			bodies := []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.WorkloadClassMatch{Expression: "^gold$"}, classLabels("env", "internal"))}
+			bodies := []*rules.NamespaceRuleBodyNamespace{kind.body(rules.ActionTypeAllow, rules.ClassMatch{Expression: "^gold$"}, classLabels("env", "internal"))}
 
 			var wg sync.WaitGroup
 

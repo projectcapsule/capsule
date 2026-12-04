@@ -26,7 +26,7 @@ import (
 
 func appliesIngressClasses(body *rules.NamespaceRuleEnforceBody, kind rules.IngressType) bool {
 	return (kind == rules.IngressTypeIngress || kind == rules.IngressTypeGateway) &&
-		body != nil && len(body.Ingress.Classes) > 0 && containsIngressType(body.Ingress.Types, kind)
+		body != nil && len(body.Ingress.Classes.ForType(kind)) > 0
 }
 
 func (h *ingressRules) evaluateClasses(ctx context.Context, reader client.Reader, obj *unstructured.Unstructured, kind rules.IngressType, bodies []*rules.NamespaceRuleEnforceBody) (*ruleengine.Evaluation, error) {
@@ -102,10 +102,10 @@ func (h *ingressRules) evaluateClassReference(ctx context.Context, reader client
 		reason = events.ReasonForbiddenGatewayClass
 	}
 
-	return ruleengine.EvaluateEnforce(obj, bodies, ruleengine.Set[rules.IngressClassMatch, *unstructured.Unstructured]{
+	return ruleengine.EvaluateEnforce(obj, bodies, ruleengine.Set[rules.ClassMatch, *unstructured.Unstructured]{
 		Name: strings.ToLower(string(kind)) + " class", EventReason: reason,
 		Values: func(*unstructured.Unstructured) []ruleengine.Value { return []ruleengine.Value{value} },
-		Rules: func(body *rules.NamespaceRuleEnforceBody) []rules.IngressClassMatch {
+		Rules: func(body *rules.NamespaceRuleEnforceBody) []rules.ClassMatch {
 			if !appliesIngressClasses(body, kind) {
 				return nil
 			}
@@ -114,12 +114,12 @@ func (h *ingressRules) evaluateClassReference(ctx context.Context, reader client
 			// can observe an unresolved reference; enforcement needs known labels.
 			matcher.enforcing = body.Action.OrDefault() != rules.ActionTypeAudit
 
-			return h.classMatchesForName(body, value.Value)
+			return rules.ClassesToMatch(body.Action, body.Ingress.Classes.ForType(kind), h.regexCache, value.Value)
 		},
-		Matches: func(match rules.IngressClassMatch, value ruleengine.Value) (ruleengine.Match, error) {
+		Matches: func(match rules.ClassMatch, value ruleengine.Value) (ruleengine.Match, error) {
 			return matcher.match(ctx, match, value.Value)
 		},
-		RuleDescription: rules.IngressClassMatch.Describe, AllowedDescription: "Allowed classes",
+		RuleDescription: rules.ClassMatch.Describe, AllowedDescription: "Allowed classes",
 	})
 }
 
@@ -134,7 +134,7 @@ type ingressClassMatcher struct {
 	enforcing bool
 }
 
-func (m *ingressClassMatcher) match(ctx context.Context, match rules.IngressClassMatch, name string) (ruleengine.Match, error) {
+func (m *ingressClassMatcher) match(ctx context.Context, match rules.ClassMatch, name string) (ruleengine.Match, error) {
 	if match.HasNameMatch() {
 		matched, err := match.NameMatch().MatchesWithExpressionMatcher(m.handler.regexCache, name)
 		if err != nil || matched {
@@ -146,7 +146,7 @@ func (m *ingressClassMatcher) match(ctx context.Context, match rules.IngressClas
 		return ruleengine.Match{}, nil
 	}
 
-	selector, err := m.handler.selectors.GetOrCompile(&match.LabelSelector)
+	selector, err := m.handler.selectors.GetOrCompile(match.Selector)
 	if err != nil {
 		return ruleengine.Match{}, err
 	}
@@ -188,27 +188,4 @@ func (m *ingressClassMatcher) get(ctx context.Context, name string) (client.Obje
 	}
 
 	return m.class, nil
-}
-
-// Resolve name matches before selectors for OR entries. A matching name must
-// not require unrelated API reads, or fail because an unnecessary read failed.
-func (h *ingressRules) classMatchesForName(body *rules.NamespaceRuleEnforceBody, name string) []rules.IngressClassMatch {
-	if body.Action.OrDefault() != rules.ActionTypeAudit {
-		for i, match := range body.Ingress.Classes {
-			if !match.HasNameMatch() {
-				continue
-			}
-
-			matched, err := match.NameMatch().MatchesWithExpressionMatcher(h.regexCache, name)
-			if err != nil {
-				return body.Ingress.Classes
-			}
-
-			if matched {
-				return body.Ingress.Classes[i : i+1]
-			}
-		}
-	}
-
-	return body.Ingress.Classes
 }

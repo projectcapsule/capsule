@@ -49,34 +49,21 @@ func validateStorageRules(index int, storage rules.NamespaceRuleEnforceStorageBo
 func validateStorageClassRules(index int, storage rules.NamespaceRuleEnforceStorageBody) error {
 	path := fmt.Sprintf("rules[%d].enforce.storage", index)
 
-	targets := make(map[rules.StorageValidationTarget]struct{}, len(storage.Targets))
-
-	for i, target := range storage.Targets {
-		switch target {
-		case rules.StorageTargetVolumeSnapshot:
-		default:
-			return fmt.Errorf("%s.targets[%d] %q is invalid: unsupported storage target", path, i, target)
+	for _, family := range []struct {
+		name    string
+		matches []rules.ClassMatch
+	}{
+		{"storage", storage.Classes.Storage}, {"attributes", storage.Classes.Attributes}, {"snapshot", storage.Classes.Snapshot},
+	} {
+		if err := validateClassMatches(path+".classes."+family.name, family.matches); err != nil {
+			return err
 		}
-
-		if _, exists := targets[target]; exists {
-			return fmt.Errorf("%s.targets[%d] %q is invalid: duplicate target", path, i, target)
-		}
-
-		targets[target] = struct{}{}
 	}
 
-	if len(storage.Targets) > 0 && len(storage.Classes) == 0 {
-		return fmt.Errorf("%s.classes is invalid: classes must be configured when targets are configured", path)
-	}
-
-	if err := validateClassMatches(path+".classes", storage.Classes); err != nil {
-		return err
-	}
-
-	return validateClassMatches(path+".attributeClasses", storage.AttributeClasses)
+	return nil
 }
 
-func validateClassMatches(path string, classes []rules.StorageClassMatch) error {
+func validateClassMatches(path string, classes []rules.ClassMatch) error {
 	if len(classes) > 64 {
 		return fmt.Errorf("%s: at most 64 matches are supported", path)
 	}
@@ -84,16 +71,32 @@ func validateClassMatches(path string, classes []rules.StorageClassMatch) error 
 	for i, class := range classes {
 		classPath := fmt.Sprintf("%s[%d]", path, i)
 
-		if !class.HasNameMatch() && !class.HasSelector() {
-			return fmt.Errorf("%s is invalid: at least one of exact, exp, matchLabels or matchExpressions must be set", classPath)
+		if (!class.HasNameMatch() && !class.HasSelector()) || (class.Negate && !class.HasNameMatch()) {
+			return fmt.Errorf("%s is invalid: at least one of exact, exp or selector must be set; negate requires a name criterion", classPath)
 		}
 
 		if err := validateExpressionMatch(class.NameMatch(), classPath); err != nil {
 			return err
 		}
 
-		if err := validateNativePlacementSelector(classPath, &class.LabelSelector); err != nil {
-			return err
+		for _, name := range class.Exact {
+			if strings.Contains(name, "{{") {
+				continue
+			}
+
+			if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+				return fmt.Errorf("%s.exact: %s", classPath, strings.Join(errs, "; "))
+			}
+		}
+
+		if class.Expression != "" && strings.TrimSpace(class.Expression) == "" {
+			return fmt.Errorf("%s.exp must not be blank", classPath)
+		}
+
+		if class.Selector != nil {
+			if err := validateNativePlacementSelector(classPath+".selector", class.Selector); err != nil {
+				return err
+			}
 		}
 	}
 

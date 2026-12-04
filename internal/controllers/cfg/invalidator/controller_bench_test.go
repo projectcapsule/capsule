@@ -39,9 +39,9 @@ func BenchmarkControllerCacheInvalidator(b *testing.B) {
 				name := fmt.Sprintf("tenant-%d", i)
 				rule := &rules.NamespaceRuleBodyNamespace{
 					Enforce: &rules.NamespaceRuleEnforceBody{
-						Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: []rules.DeviceClassMatch{
+						Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: rules.DeviceClassEnforcement{Device: []rules.ClassMatch{
 							{Expression: fmt.Sprintf("^device-%d$", i)},
-						}},
+						}}},
 						Workloads: rules.NamespaceRuleEnforceWorkloadsBody{
 							Schedulers: []apiruntime.ExpressionMatch{{Expression: fmt.Sprintf("^scheduler-%d$", i)}},
 							Registries: []rules.OCIRegistry{

@@ -47,22 +47,22 @@ var _ = Describe("VolumeAttributesClass defaults", Label("tenant", "rules", "mut
 		merge := rules.NamespaceRuleBodyTenant{
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"attribute-default": prefix}},
 			NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{
-				Mutate: []rules.NamespaceRuleMutation{{Storage: rules.StorageMutation{AttributeClass: "{{ .tenant.metadata.name }}-gold"}}},
+				Mutate: []rules.NamespaceRuleMutation{{Storage: rules.StorageMutation{Classes: rules.StorageClassMutation{Attributes: "{{ .tenant.metadata.name }}-gold"}}}},
 				Enforce: &rules.NamespaceRuleEnforceBody{
 					Action:  rules.ActionTypeAllow,
-					Storage: rules.NamespaceRuleEnforceStorageBody{AttributeClasses: []rules.StorageClassMatch{{Exact: []string{"{{ .tenant.metadata.name }}-gold", className("silver")}}}},
+					Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Attributes: []rules.ClassMatch{{Exact: []string{"{{ .tenant.metadata.name }}-gold", className("silver")}}}}},
 				},
 			},
 		}
 		replace := rules.NamespaceRuleBodyTenant{
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"attribute-forced": prefix}},
 			NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{
-				Mutate: []rules.NamespaceRuleMutation{{Action: rules.MutationActionReplace, Storage: rules.StorageMutation{AttributeClass: className("silver")}}},
+				Mutate: []rules.NamespaceRuleMutation{{Action: rules.MutationActionReplace, Storage: rules.StorageMutation{Classes: rules.StorageClassMutation{Attributes: className("silver")}}}},
 			},
 		}
 		owners := rules.NamespaceRuleBodyTenant{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{
 			Audience: []rules.Audience{{Kind: rules.AudienceKindCustom, Name: string(rules.CustomAudienceTenantOwner)}},
-			Mutate:   []rules.NamespaceRuleMutation{{Action: rules.MutationActionReplace, Storage: rules.StorageMutation{AttributeClass: className("bronze")}}},
+			Mutate:   []rules.NamespaceRuleMutation{{Action: rules.MutationActionReplace, Storage: rules.StorageMutation{Classes: rules.StorageClassMutation{Attributes: className("bronze")}}}},
 		}}
 
 		newTenant := func(suffix string, profiles ...rules.NamespaceRuleBodyTenant) *capsule.Tenant {
@@ -109,8 +109,8 @@ var _ = Describe("VolumeAttributesClass defaults", Label("tenant", "rules", "mut
 				classes := []string{}
 				for _, rule := range status.Status.Rules {
 					for _, mutation := range rule.Mutate {
-						if mutation.Storage.AttributeClass != "" {
-							classes = append(classes, mutation.Storage.AttributeClass)
+						if mutation.Storage.Classes.Attributes != "" {
+							classes = append(classes, mutation.Storage.Classes.Attributes)
 						}
 					}
 				}
@@ -234,7 +234,7 @@ var _ = Describe("VolumeAttributesClass defaults", Label("tenant", "rules", "mut
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(a), tnt); err != nil {
 				return err
 			}
-			tnt.Spec.Rules[0].Mutate[0].Storage.AttributeClass = className("silver")
+			tnt.Spec.Rules[0].Mutate[0].Storage.Classes.Attributes = className("silver")
 			return k8sClient.Update(ctx, tnt)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		profileReady(defaulted, className("silver"))

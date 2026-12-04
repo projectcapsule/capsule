@@ -29,7 +29,7 @@ import (
 type omitted struct{}
 
 func attributeClassDefault(action rules.MutationAction, class string) rules.NamespaceRuleMutation {
-	return rules.NamespaceRuleMutation{Action: action, Storage: rules.StorageMutation{AttributeClass: class}}
+	return rules.NamespaceRuleMutation{Action: action, Storage: rules.StorageMutation{Classes: rules.StorageClassMutation{Attributes: class}}}
 }
 
 func claimObject(class any) *unstructured.Unstructured {
@@ -72,7 +72,7 @@ func TestAttributeClassDefaults(t *testing.T) {
 		{name: "a later replace overrides a merge", current: omitted{}, entries: []rules.NamespaceRuleMutation{merge("gold"), replace("silver")}, want: "silver", changed: true},
 		{name: "a later merge keeps a replace", current: omitted{}, entries: []rules.NamespaceRuleMutation{replace("silver"), merge("gold")}, want: "silver", changed: true},
 		{name: "the last replace wins", current: "bronze", entries: []rules.NamespaceRuleMutation{replace("gold"), replace("silver")}, want: "silver", changed: true},
-		{name: "entries without a class are ignored", current: omitted{}, entries: []rules.NamespaceRuleMutation{{Devices: rules.DeviceMutation{Class: "gpu"}}}, want: omitted{}},
+		{name: "entries without a class are ignored", current: omitted{}, entries: []rules.NamespaceRuleMutation{{Devices: rules.DeviceMutation{Classes: rules.DeviceClassMutation{Device: "gpu"}}}}, want: omitted{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := claimObject(tc.current)
@@ -81,7 +81,7 @@ func TestAttributeClassDefaults(t *testing.T) {
 			before := body.DeepCopy()
 			spec := obj.Object["spec"].(map[string]any)
 
-			changed, err := mutateAttributeClassDefaults(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{nil, body}, nil)
+			changed, err := MutateStorageClasses(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{nil, body}, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.changed, changed)
 
@@ -104,7 +104,7 @@ func TestAttributeClassDefaults(t *testing.T) {
 	t.Run("a claim without a spec gets one", func(t *testing.T) {
 		obj := claimObject(omitted{})
 		delete(obj.Object, "spec")
-		changed, err := mutateAttributeClassDefaults(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{merge("gold")}}}, nil)
+		changed, err := MutateStorageClasses(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{merge("gold")}}}, nil)
 		require.NoError(t, err)
 		require.True(t, changed)
 		require.Equal(t, map[string]any{attributeClassField: "gold"}, obj.Object["spec"])
@@ -113,7 +113,7 @@ func TestAttributeClassDefaults(t *testing.T) {
 	t.Run("a claim is not inspected without class defaults", func(t *testing.T) {
 		obj := claimObject(omitted{})
 		obj.Object["spec"] = "invalid"
-		changed, err := mutateAttributeClassDefaults(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{{Devices: rules.DeviceMutation{Class: "gpu"}}}}}, nil)
+		changed, err := MutateStorageClasses(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{{Devices: rules.DeviceMutation{Classes: rules.DeviceClassMutation{Device: "gpu"}}}}}}, nil)
 		require.NoError(t, err)
 		require.False(t, changed)
 	})
@@ -123,7 +123,7 @@ func TestAttributeClassDefaults(t *testing.T) {
 			obj := claimObject(omitted{})
 			obj.Object["spec"] = spec
 			before := obj.DeepCopy()
-			changed, err := mutateAttributeClassDefaults(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{merge("gold")}}}, nil)
+			changed, err := MutateStorageClasses(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{{Mutate: []rules.NamespaceRuleMutation{merge("gold")}}}, nil)
 			require.Error(t, err)
 			require.False(t, changed)
 			require.Equal(t, before, obj)
@@ -140,7 +140,7 @@ func TestAttributeClassDefaultConditions(t *testing.T) {
 
 		obj := claimObject(current)
 		req := listenerSetRequest(t, obj, admissionv1.Create, "")
-		changed, err := mutateAttributeClassDefaults(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{{Mutate: entries}}, ruleengine.NewConditionEvaluator(compiler, req.AdmissionRequest))
+		changed, err := MutateStorageClasses(t.Context(), obj, []*rules.NamespaceRuleBodyNamespace{{Mutate: entries}}, ruleengine.NewConditionEvaluator(compiler, req.AdmissionRequest))
 
 		return obj, changed, err
 	}
@@ -246,7 +246,7 @@ func TestAttributeClassDefaultRegistrationAndEnforcement(t *testing.T) {
 			c, reads, decoder := mutationRegistrationFixture(t, 100)
 			body := &rules.NamespaceRuleBodyNamespace{
 				Mutate:  []rules.NamespaceRuleMutation{attributeClassDefault("", "gold")},
-				Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Storage: rules.NamespaceRuleEnforceStorageBody{AttributeClasses: []rules.StorageClassMatch{{Exact: []string{"gold"}}}}},
+				Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Storage: rules.NamespaceRuleEnforceStorageBody{Classes: rules.StorageClassEnforcement{Attributes: []rules.ClassMatch{{Exact: []string{"gold"}}}}}},
 			}
 			ruleset(t, c, body, fallback)
 

@@ -214,7 +214,7 @@ func validateMutations(index int, mutations []rules.NamespaceRuleMutation) error
 			return fmt.Errorf("%s.action: unsupported mutation action %q", path, mutation.Action)
 		}
 
-		if mutation.Workloads.HasProperties() || len(mutation.Workloads.Targets) > 0 || (mutation.Ingress.ListenerSets.ParentRef == nil && mutation.Ingress.Class == "" && len(mutation.Ingress.Types) == 0 && mutation.Devices.Class == "" && mutation.Storage.AttributeClass == "") {
+		if mutation.Workloads.HasProperties() || len(mutation.Workloads.Targets) > 0 || (mutation.Ingress.ListenerSets.ParentRef == nil && mutation.Ingress.Classes == (rules.IngressClassMutation{}) && mutation.Devices.Classes.Device == "" && mutation.Storage.Classes == (rules.StorageClassMutation{})) {
 			if err := validateMutationPlacement(path+".workloads", mutation.Workloads); err != nil {
 				return err
 			}
@@ -224,11 +224,11 @@ func validateMutations(index int, mutations []rules.NamespaceRuleMutation) error
 			return err
 		}
 
-		if err := validateDeviceMutation(path+".devices.class", mutation); err != nil {
+		if err := validateDeviceMutation(path+".devices.classes.device", mutation); err != nil {
 			return err
 		}
 
-		if err := validateStorageMutation(path+".storage.attributeClass", mutation.Storage); err != nil {
+		if err := validateStorageMutation(path+".storage", mutation.Storage); err != nil {
 			return err
 		}
 	}

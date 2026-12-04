@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -147,14 +146,14 @@ func validateIngressRules(
 	ruleIndex int,
 	ingress rules.NamespaceRuleEnforceIngressBody,
 ) error {
-	if len(ingress.Types) == 0 && (len(ingress.Hostnames) > 0 || len(ingress.Classes) > 0) {
+	if len(ingress.Types) == 0 && len(ingress.Hostnames) > 0 {
 		return fmt.Errorf(
-			"rules[%d].enforce.ingress.types is invalid: types must be configured when hostnames or classes are configured",
+			"rules[%d].enforce.ingress.types is invalid: types must be configured when hostnames are configured",
 			ruleIndex,
 		)
 	}
 
-	if len(ingress.Types) > 0 && len(ingress.Hostnames) == 0 && len(ingress.Classes) == 0 {
+	if len(ingress.Types) > 0 && len(ingress.Hostnames) == 0 && len(ingress.Classes.Ingress) == 0 && len(ingress.Classes.Gateway) == 0 {
 		return fmt.Errorf(
 			"rules[%d].enforce.ingress.hostnames is invalid: hostnames or classes must be configured when types are configured",
 			ruleIndex,
@@ -188,13 +187,11 @@ func validateIngressRules(
 		}
 	}
 
-	if len(ingress.Classes) > 0 {
-		if !slices.Contains(ingress.Types, rules.IngressTypeIngress) && !slices.Contains(ingress.Types, rules.IngressTypeGateway) {
-			return fmt.Errorf("rules[%d].enforce.ingress.classes: types must include Ingress or Gateway", ruleIndex)
-		}
+	if err := validateClassMatches(fmt.Sprintf("rules[%d].enforce.ingress.classes.ingress", ruleIndex), ingress.Classes.Ingress); err != nil {
+		return err
 	}
 
-	return validateClassMatches(fmt.Sprintf("rules[%d].enforce.ingress.classes", ruleIndex), ingress.Classes)
+	return validateClassMatches(fmt.Sprintf("rules[%d].enforce.ingress.classes.gateway", ruleIndex), ingress.Classes.Gateway)
 }
 
 func validateAudience(ruleIndex int, audience []rules.Audience) error {
@@ -258,7 +255,7 @@ func validateWorkloadRules(
 
 	for _, classes := range []struct {
 		field   string
-		matches []rules.WorkloadClassMatch
+		matches []rules.ClassMatch
 	}{{"priority", workloads.Classes.Priority}, {"runtime", workloads.Classes.Runtime}} {
 		if err := validateClassMatches(
 			fmt.Sprintf("rules[%d].enforce.workloads.classes.%s", ruleIndex, classes.field),

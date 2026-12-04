@@ -23,11 +23,11 @@ func classBenchCase(b *testing.B, tenants, count int, mode string) (*classClient
 	b.Helper()
 
 	body := allowClassNames("silver")
-	body.Enforce.Storage.AttributeClasses = append(body.Enforce.Storage.AttributeClasses, rules.StorageClassMatch{Expression: "^csi-"})
+	body.Enforce.Storage.Classes.Attributes = append(body.Enforce.Storage.Classes.Attributes, rules.ClassMatch{Expression: "^csi-"})
 
 	switch mode {
 	case "allow-name-selector", "allow-selector":
-		body.Enforce.Storage.AttributeClasses = append(body.Enforce.Storage.AttributeClasses, customerClasses)
+		body.Enforce.Storage.Classes.Attributes = append(body.Enforce.Storage.Classes.Attributes, customerClasses)
 	case "no-class-rules":
 		body = &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Storage: rules.NamespaceRuleEnforceStorageBody{
 			Volumes: []rules.PersistentVolumeMatch{{Selector: &metav1.LabelSelector{}}},

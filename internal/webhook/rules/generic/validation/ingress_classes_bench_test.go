@@ -55,9 +55,13 @@ func BenchmarkIngressClassValidation(b *testing.B) {
 							require.NoError(b, unstructured.SetNestedField(obj.Object, name, "spec", field))
 							objects[tenant] = obj
 							for range count {
-								body := ingressClassRule(rules.ActionTypeAllow, kind, rules.IngressClassMatch{Exact: []string{name}})
+								body := ingressClassRule(rules.ActionTypeAllow, kind, rules.ClassMatch{Exact: []string{name}})
 								if state == "selector" || state == "cold-selector" {
-									body.Ingress.Classes = []rules.IngressClassMatch{{MatchLabels: map[string]string{"tenant": fmt.Sprint(tenant)}}}
+									if kind == rules.IngressTypeGateway {
+										body.Ingress.Classes.Gateway = []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tenant": fmt.Sprint(tenant)}}}}
+									} else {
+										body.Ingress.Classes.Ingress = []rules.ClassMatch{{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tenant": fmt.Sprint(tenant)}}}}
+									}
 								}
 								if state == "deny" {
 									body.Action = rules.ActionTypeDeny
@@ -67,7 +71,7 @@ func BenchmarkIngressClassValidation(b *testing.B) {
 									if kind == other {
 										other = rules.IngressTypeIngress
 									}
-									body.Ingress.Types = []rules.IngressType{other}
+									body.Ingress.Classes = ingressClassRule(rules.ActionTypeAllow, other, rules.ClassMatch{Exact: []string{name}}).Ingress.Classes
 								}
 								profiles[tenant] = append(profiles[tenant], &rules.NamespaceRuleBodyNamespace{Enforce: body})
 							}
@@ -105,7 +109,7 @@ func BenchmarkIngressClassValidation(b *testing.B) {
 
 func BenchmarkIngressClassConcurrent(b *testing.B) {
 	obj, reader, h := ingressClassFixture(b, rules.IngressTypeIngress, "edge")
-	body := ingressClassRule(rules.ActionTypeAllow, rules.IngressTypeIngress, rules.IngressClassMatch{MatchLabels: map[string]string{"env": "customer"}})
+	body := ingressClassRule(rules.ActionTypeAllow, rules.IngressTypeIngress, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"env": "customer"}}})
 	bodies := []*rules.NamespaceRuleBodyNamespace{{Enforce: body}}
 	req := admission.Request{Kind: metav1.GroupVersionKind{Group: "networking.k8s.io", Version: "v1", Kind: "Ingress"}}
 	var reads atomic.Int64

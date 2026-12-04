@@ -23,18 +23,19 @@ import (
 )
 
 // GetNamespaceRuleBodies reads effective namespace rules, using the same
-// namespace rendering fallback as admission wrappers when RuleStatus is absent.
+// namespace rendering fallback as admission wrappers when RuleStatus is absent
+// or its status has not observed the current generation.
 // The reader controls freshness; callers making admission decisions use the
 // API reader (or its request-local caching wrapper).
 func GetNamespaceRuleBodies(ctx context.Context, reader client.Reader, scheme *runtime.Scheme, namespace string, tnt *capsulev1beta2.Tenant) ([]*rules.NamespaceRuleBodyNamespace, error) {
 	ns := &corev1.Namespace{Name: namespace}
 
 	status, err := GetManagedRuleStatus(ctx, reader, ns)
-	if err == nil {
+	if err == nil && status.Status.ObservedGeneration == status.Generation {
 		return status.Status.Rules, nil
 	}
 
-	if !apierrors.IsNotFound(err) {
+	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, err
 	}
 

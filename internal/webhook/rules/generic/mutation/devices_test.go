@@ -24,7 +24,7 @@ import (
 )
 
 func deviceDefault(name string) rules.NamespaceRuleMutation {
-	return rules.NamespaceRuleMutation{Devices: rules.DeviceMutation{Class: name}}
+	return rules.NamespaceRuleMutation{Devices: rules.DeviceMutation{Classes: rules.DeviceClassMutation{Device: name}}}
 }
 
 func deviceDefaultObject(version, kind string, requests []any) *unstructured.Unstructured {
@@ -218,7 +218,7 @@ func TestDeviceDefaultRegistrationAndEnforcement(t *testing.T) {
 	for _, fallback := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fallback=%t", fallback), func(t *testing.T) {
 			c, reads, decoder := mutationRegistrationFixture(t, 100)
-			body := &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{deviceDefault("gpu")}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: []rules.DeviceClassMatch{{Exact: []string{"gpu"}}}}}}
+			body := &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{deviceDefault("gpu")}, Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeAllow, Devices: rules.NamespaceRuleEnforceDevicesBody{Classes: rules.DeviceClassEnforcement{Device: []rules.ClassMatch{{Exact: []string{"gpu"}}}}}}}
 			status := &capsulev1beta2.RuleStatus{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "selected", Name: meta.NameForManagedRuleStatus()}, status))
 			if fallback {

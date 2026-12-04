@@ -278,6 +278,7 @@ func Run(ctx context.Context, options common.Options) error {
 			networkpolicyrules.Handler(cfg, celCache),
 			volumesnapshotrules.Handler(cfg, regexCache, labelSelectorCache, celCache),
 			pvcrules.AttributeClassHandler(cfg, regexCache, labelSelectorCache, celCache),
+			pvcrules.StorageClassHandler(cfg, regexCache, labelSelectorCache, celCache),
 		),
 		route.GenericReplicasHandler(),
 		route.GenericManagedHandler(cfg),

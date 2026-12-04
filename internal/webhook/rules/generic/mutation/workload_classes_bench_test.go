@@ -110,7 +110,7 @@ func BenchmarkPriorityClassMutation(b *testing.B) {
 						}
 					}
 
-					wantChanged := mode == "merge" || mode == "merge-global-default" || mode == "replace" || mode == "conditional-default"
+					wantChanged := mode == "merge" || mode == "replace" || mode == "conditional-default"
 
 					b.ReportAllocs()
 
