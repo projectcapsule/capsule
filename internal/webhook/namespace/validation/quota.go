@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -26,6 +27,15 @@ import (
 )
 
 type quotaHandler struct{}
+
+// namespaceLedgerBackoff matches the custom quota ledgers: concurrent creates
+// in one Tenant conflict on its ledger and must outlast each other.
+var namespaceLedgerBackoff = wait.Backoff{
+	Steps:    8,
+	Duration: 10 * time.Millisecond,
+	Factor:   1.6,
+	Jitter:   0.2,
+}
 
 func QuotaHandler() handlers.TypedHandlerWithTenantUser[*corev1.Namespace] {
 	return &quotaHandler{}
@@ -98,9 +108,11 @@ func (h *quotaHandler) reserve(
 	quota := int64(*tnt.Spec.NamespaceOptions.Quota)
 	allowed := true
 
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err := retry.RetryOnConflict(namespaceLedgerBackoff, func() error {
+		// Each attempt must see what the previous conflict was about: read
+		// past the request-scoped cache the router may wrap the reader in.
 		ledger := &capsulev1beta2.QuantityLedger{}
-		if err := reader.Get(ctx, tenant.NamespaceLedgerKey(tnt), ledger); err != nil {
+		if err := reader.Get(ctx, tenant.NamespaceLedgerKey(tnt), ledger, &client.GetOptions{}); err != nil {
 			return err
 		}
 

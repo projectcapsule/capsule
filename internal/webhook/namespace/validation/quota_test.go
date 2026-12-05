@@ -23,6 +23,7 @@ import (
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/pkg/runtime/events"
+	webhookutils "github.com/projectcapsule/capsule/pkg/runtime/webhook/utils"
 	"github.com/projectcapsule/capsule/pkg/tenant"
 	"github.com/projectcapsule/capsule/pkg/users"
 )
@@ -91,7 +92,11 @@ func TestQuotaHandlerAdmitsConcurrentCreatesUpToTheQuota(t *testing.T) {
 
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ns-%02d", i)}}
 
-			resp := QuotaHandler().OnCreate(cl, cl, users.AdmissionUser{}, ns, nil, recorder, tnt.DeepCopy())(context.Background(), createRequest(ns.Name))
+			// as in production: several namespace handlers share one
+			// request-scoped caching reader
+			reader := webhookutils.NewRequestCachingReader(cl)
+
+			resp := QuotaHandler().OnCreate(cl, reader, users.AdmissionUser{}, ns, nil, recorder, tnt.DeepCopy())(context.Background(), createRequest(ns.Name))
 			if resp != nil && !resp.Allowed && resp.Result != nil && resp.Result.Code >= 500 {
 				t.Errorf("%s: unexpected error response: %s", ns.Name, resp.Result.Message)
 			}
