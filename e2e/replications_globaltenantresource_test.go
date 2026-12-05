@@ -25,10 +25,10 @@ import (
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/pkg/api"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
-	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
-	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
 	apimeta "github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/rbac"
+	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
+	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
 	"github.com/projectcapsule/capsule/pkg/template"
 )
 
@@ -192,17 +192,42 @@ var _ = Describe("GlobalTenantResource", Label("replications", "global", "global
 		TenantNamespaceReady(tenantA, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: saNamespace}}, uint(len(tenantANamespaces)))
 		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-gen-runner", Namespace: saNamespace}}
 		Expect(k8sClient.Create(ctx, sa)).To(Succeed())
-		bindServiceAccountToClusterResources(
-			saNamespace,
-			sa.Name,
-			prefix+"-gen-role",
-			prefix+"-gen-rb",
-			[]rbacv1.PolicyRule{{
+		genRoleName := prefix + "-gen-role"
+		genRBName := prefix + "-gen-rb"
+		genRole := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   genRoleName,
+				Labels: map[string]string{"e2e.capsule.dev/generator-migration-spec": prefix},
+			},
+			Rules: []rbacv1.PolicyRule{{
 				APIGroups: []string{""},
 				Resources: []string{"configmaps", "namespaces"},
 				Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete"},
 			}},
-		)
+		}
+		genRB := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   genRBName,
+				Labels: map[string]string{"e2e.capsule.dev/generator-migration-spec": prefix},
+			},
+			Subjects: []rbacv1.Subject{{
+				Kind:      "ServiceAccount",
+				Name:      sa.Name,
+				Namespace: saNamespace,
+			}},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "ClusterRole",
+				Name:     genRoleName,
+			},
+		}
+		Expect(k8sClient.Create(ctx, genRole)).To(Succeed())
+		Expect(k8sClient.Create(ctx, genRB)).To(Succeed())
+		DeferCleanup(func() {
+			cleanupGlobalTenantResources(ctx, client.MatchingLabels{e2eRunLabel: prefix})
+			ignoreNotFound(k8sClient.Delete(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: genRBName}}))
+			ignoreNotFound(k8sClient.Delete(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: genRoleName}}))
+		})
 
 		srcLabel := "e2e.projectcapsule.dev/gen-src"
 		for _, item := range []struct {

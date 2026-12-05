@@ -278,7 +278,6 @@ func resourceID(tenant, namespace, name string) gvk.ResourceID {
 	}
 }
 
-
 func TestProcessorMigratesPositionalGeneratorOriginsWithoutRecreatingObjects(t *testing.T) {
 	t.Parallel()
 
@@ -370,7 +369,6 @@ func TestProcessorMigratesPositionalGeneratorOriginsWithoutRecreatingObjects(t *
 		require.True(t, hasMigratedOwner, "expected migrated SSA manager %q on %s", wantOwner, name)
 	}
 }
-
 
 func makeGenTestID(namespace, name, tenant, origin string) gvk.ResourceID {
 	return gvk.ResourceID{
@@ -557,6 +555,178 @@ func TestReconcileSharedTargetPruningPreservesMigratedSurvivorWithProductionReso
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "shared-cm"}, after))
 	require.Equal(t, types.UID("shared-target-original-uid"), after.UID, "surviving shared target must not be deleted and recreated during prune")
 	require.Equal(t, map[string]string{"kept": "yes"}, after.Data)
+}
+
+func TestReconcileResumesFromPublishedGeneratorBridgeWithoutPruningLiveTarget(t *testing.T) {
+	t.Run("single_fragment_bridge_resume", func(t *testing.T) {
+		ctx := t.Context()
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+
+		parent := &capsulev1beta2.GlobalTenantResource{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "gtr-bridge-resume",
+				UID:        "gtr-bridge-resume-uid",
+				Finalizers: []string{meta.ControllerFinalizer},
+			},
+		}
+		prefix := meta.ReplicationFieldOwnerPrefix(parent.Name, "")
+
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "solar-prod"}}
+		oldID1 := makeGenTestID("solar-prod", "surviving-cm", "solar", "0/generator-0-1")
+		newID0 := makeGenTestID("solar-prod", "surviving-cm", "solar", "0/generator-0-0")
+
+		now := metav1.Now()
+		bridgedStatus := meta.ProcessedItems{
+			{
+				ResourceID: oldID1,
+				ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+					Type:      meta.ReadyCondition,
+					Status:    metav1.ConditionTrue,
+					Created:   true,
+					LastApply: now,
+				},
+			},
+			{
+				ResourceID: newID0,
+				ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+					Type:      meta.ReadyCondition,
+					Status:    metav1.ConditionTrue,
+					Created:   true,
+					LastApply: now,
+				},
+			},
+		}
+		parent.Status.ProcessedItems = append(meta.ProcessedItems(nil), bridgedStatus...)
+
+		mapper := k8smeta.NewDefaultRESTMapper([]schema.GroupVersion{{Version: "v1"}})
+		mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, k8smeta.RESTScopeNamespace)
+
+		globalOwnerIdx := tenantresource.FieldOwner{Obj: &capsulev1beta2.GlobalTenantResource{}}
+		localOwnerIdx := tenantresource.FieldOwner{Obj: &capsulev1beta2.TenantResource{}}
+		c := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithRESTMapper(mapper).
+			WithObjects(ns, parent).
+			WithStatusSubresource(parent).
+			WithIndex(globalOwnerIdx.Object(), globalOwnerIdx.Field(), globalOwnerIdx.Func()).
+			WithIndex(localOwnerIdx.Object(), localOwnerIdx.Field(), localOwnerIdx.Func()).
+			WithReturnManagedFields().
+			Build()
+
+		oldOwner := prefix + "/" + oldID1.FieldOwner("")
+		newOwner := prefix + "/" + newID0.FieldOwner("")
+		seedObj := makeGenTestConfigMap("solar-prod", "surviving-cm", map[string]any{"val": "v1"})
+		require.NoError(t, c.Patch(ctx, seedObj, client.Apply, client.FieldOwner(oldOwner)))
+
+		before := &corev1.ConfigMap{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "surviving-cm"}, before))
+		before.UID = "bridge-resume-original-uid"
+		require.NoError(t, c.Update(ctx, before))
+
+		p := &Processor{
+			GatherClient:      c,
+			Mapper:            mapper,
+			ReplicationOwners: ssa.NewReplicationOwnerResolver(c, c),
+		}
+
+		delPolicy := &apiruntime.ResourceReplicationPolicy{Deletion: apiruntime.ResourceDeletionPolicyRemove}
+		nextAcc := make(Accumulator)
+		AccumulatorAdd(nextAcc, newID0, AccumulatorObject{
+			Origin: newID0.TenantResourceIDWithOrigin,
+			Object: makeGenTestConfigMap("solar-prod", "surviving-cm", map[string]any{"val": "v1-resumed"}),
+			Policy: delPolicy,
+		})
+
+		opts := ProcessorOptions{
+			FieldOwnerPrefix: prefix,
+			Prune:            true,
+			Adopt:            true,
+			Force:            false,
+			PublishStatus: func(ctx context.Context, bridge meta.ProcessedItems) error {
+				latest := &capsulev1beta2.GlobalTenantResource{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(parent), latest); err != nil {
+					return err
+				}
+
+				latest.Status.ProcessedItems = append(meta.ProcessedItems(nil), bridge...)
+
+				return c.Status().Update(ctx, latest)
+			},
+		}
+
+		processed := append(meta.ProcessedItems(nil), bridgedStatus...)
+		require.NoError(t, p.Reconcile(ctx, logr.Discard(), c, &processed, nextAcc, opts))
+
+		after := &corev1.ConfigMap{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "surviving-cm"}, after))
+		require.Equal(t, types.UID("bridge-resume-original-uid"), after.UID, "resuming from published bridge must not delete and recreate surviving target")
+		require.Equal(t, map[string]string{"val": "v1-resumed"}, after.Data)
+		require.Len(t, processed, 1)
+		require.Equal(t, "0/generator-0-0", processed[0].Origin)
+
+		managers := make([]string, 0, len(after.ManagedFields))
+		for _, mf := range after.ManagedFields {
+			managers = append(managers, mf.Manager)
+		}
+		require.Contains(t, managers, newOwner)
+		require.NotContains(t, managers, oldOwner)
+	})
+
+	t.Run("overlapping_fragments_bridge_resume", func(t *testing.T) {
+		p, _ := policyProcessor()
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "solar-prod"}}
+		c := fake.NewClientBuilder().WithObjects(ns).WithReturnManagedFields().Build()
+		p.GatherClient = c
+		ctx := t.Context()
+
+		prefix := "testprefix"
+		oldID1 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-1")
+		oldID2 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-2")
+		newID0 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-0")
+		newID1 := makeGenTestID("solar-prod", "shared-cm", "solar", "0/generator-0-1")
+
+		owner1 := prefix + "/" + oldID1.FieldOwner("")
+		owner2 := prefix + "/" + oldID2.FieldOwner("")
+		owner0 := prefix + "/" + newID0.FieldOwner("")
+
+		require.NoError(t, c.Patch(ctx, makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"first": "v1"}), client.Apply, client.FieldOwner(owner1)))
+		require.NoError(t, c.Patch(ctx, makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"second": "v2"}), client.Apply, client.FieldOwner(owner2)))
+
+		existing := &corev1.ConfigMap{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "shared-cm"}, existing))
+		existing.UID = "overlap-bridge-uid"
+		require.NoError(t, c.Update(ctx, existing))
+
+		now := metav1.Now()
+		processed := meta.ProcessedItems{
+			{ResourceID: oldID1, ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{Type: meta.ReadyCondition, Status: metav1.ConditionTrue, Created: true, LastApply: now}},
+			{ResourceID: oldID2, ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{Type: meta.ReadyCondition, Status: metav1.ConditionTrue, Created: false, LastApply: now}},
+			{ResourceID: newID0, ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{Type: meta.ReadyCondition, Status: metav1.ConditionTrue, Created: true, LastApply: now}},
+		}
+
+		acc := make(Accumulator)
+		AccumulatorAdd(acc, newID0, AccumulatorObject{Origin: newID0.TenantResourceIDWithOrigin, Object: makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"first": "v1-updated"})})
+		AccumulatorAdd(acc, newID1, AccumulatorObject{Origin: newID1.TenantResourceIDWithOrigin, Object: makeGenTestConfigMap("solar-prod", "shared-cm", map[string]any{"second": "v2"})})
+
+		opts := ProcessorOptions{FieldOwnerPrefix: prefix, Prune: true, Adopt: true, Force: false}
+		require.NoError(t, p.Reconcile(ctx, logr.Discard(), c, &processed, acc, opts))
+
+		after := &corev1.ConfigMap{}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "solar-prod", Name: "shared-cm"}, after))
+		require.Equal(t, types.UID("overlap-bridge-uid"), after.UID)
+		require.Equal(t, map[string]string{"first": "v1-updated", "second": "v2"}, after.Data)
+		require.Len(t, processed, 2)
+
+		managers := make([]string, 0, len(after.ManagedFields))
+		for _, mf := range after.ManagedFields {
+			managers = append(managers, mf.Manager)
+		}
+		require.Contains(t, managers, owner0)
+		require.Contains(t, managers, owner1)
+		require.NotContains(t, managers, owner2)
+	})
 }
 
 func BenchmarkMigrateGeneratorOriginsUnchanged(b *testing.B) {
