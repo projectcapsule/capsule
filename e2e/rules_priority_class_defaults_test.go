@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
+	"github.com/projectcapsule/capsule/pkg/api"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/rbac"
 	"github.com/projectcapsule/capsule/pkg/api/rules"
@@ -258,6 +259,31 @@ var _ = Describe("PriorityClass default namespace profiles", Label("tenant", "ru
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		expectProfile(otherNS, 3, forced[0].Name)
 		createPod(owners[0], otherNS, "", forced[0])
+		By("letting the effective namespace profile own class defaults alongside legacy fallback")
+		for _, tenant := range tenants {
+			Eventually(func() error {
+				current := &capsulev1beta2.Tenant{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(tenant), current); err != nil {
+					return err
+				}
+				current.Spec.PriorityClasses = &api.DefaultAllowedListSpec{Default: custom.Name, Exact: []string{custom.Name, current.Name + "-default", current.Name + "-forced", forbidden.Name}}
+				return k8sClient.Update(ctx, current)
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		}
+		fallbackNS := newNamespace(0, "legacy-fallback")
+		Eventually(func(g Gomega) {
+			dry := newPod(fallbackNS, "")
+			g.Expect(owners[0].Create(ctx, dry, client.DryRunAll)).To(Succeed())
+			g.Expect(dry.Spec.PriorityClassName).To(Equal(custom.Name))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		createPod(owners[0], fallbackNS, "", custom)
+		createPod(owners[0], mergeNS, "", forced[0])
+		createPod(owners[1], tenantBNS, "", defaults[1])
+		deniedLegacyOverlap := newPod(mergeNS, forbidden.Name)
+		overlapErr := owners[0].Create(ctx, deniedLegacyOverlap)
+		Expect(overlapErr).To(MatchError(ContainSubstring("is denied by namespace rule")))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(deniedLegacyOverlap), &corev1.Pod{}))).To(BeTrue())
+
 	})
 })
 
@@ -270,6 +296,9 @@ var _ = Describe("PriorityClass defaults with a cluster global default", Serial,
 
 		newClass := func(name string, value int32, global bool) *schedulingv1.PriorityClass {
 			class := &schedulingv1.PriorityClass{Name: name, Labels: map[string]string{"env": "e2e"}, Value: value, GlobalDefault: global, PreemptionPolicy: new(corev1.PreemptLowerPriority), Description: "PriorityClass for e2e"}
+			if !global {
+				class.PreemptionPolicy = new(corev1.PreemptNever)
+			}
 			Expect(k8sClient.Create(ctx, class)).To(Succeed())
 			DeferCleanup(EventuallyDeletion, class)
 
@@ -281,8 +310,9 @@ var _ = Describe("PriorityClass defaults with a cluster global default", Serial,
 		tnt := &capsulev1beta2.Tenant{Name: prefix, Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{
 			Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix}},
 			Rules: []*rules.NamespaceRuleBodyTenant{
-				priorityClassProfile([]string{"merge"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{priorityClassDefault(rules.MutationActionReplace, tenantDefault.Name)}}),
-				priorityClassProfile([]string{"merge", "strict"}, &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
+				priorityClassProfile([]string{"merge", "merge-strict"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{priorityClassDefault(rules.MutationActionMerge, tenantDefault.Name)}}),
+				priorityClassProfile([]string{"replace"}, &rules.NamespaceRuleBodyNamespace{Mutate: []rules.NamespaceRuleMutation{priorityClassDefault(rules.MutationActionReplace, tenantDefault.Name)}}),
+				priorityClassProfile([]string{"replace", "strict", "merge-strict"}, &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{
 					Action:    rules.ActionTypeAllow,
 					Workloads: rules.NamespaceRuleEnforceWorkloadsBody{Classes: rules.WorkloadClassEnforcement{Priority: []rules.ClassMatch{{Exact: []string{tenantDefault.Name}}}}},
 				}}),
@@ -303,7 +333,8 @@ var _ = Describe("PriorityClass defaults with a cluster global default", Serial,
 			return ns
 		}
 
-		mergeNS, strictNS, otherNS := newNamespace("merge", 2), newNamespace("strict", 1), newNamespace("other", 0)
+		replaceNS, strictNS, otherNS := newNamespace("replace", 2), newNamespace("strict", 1), newNamespace("other", 0)
+		mergeNS, mergeStrictNS := newNamespace("merge", 1), newNamespace("merge-strict", 2)
 
 		By("admitting a Pod without a class under an allow list while no global default exists")
 		existing := &schedulingv1.PriorityClassList{}
@@ -325,9 +356,20 @@ var _ = Describe("PriorityClass defaults with a cluster global default", Serial,
 
 		By("replacing the class Kubernetes assigned, whether omitted or named explicitly")
 		for i, class := range []string{"", global.Name} {
-			pod := priorityClassPod(mergeNS.Name, fmt.Sprintf("defaulted-%d", i), class)
+			pod := priorityClassPod(replaceNS.Name, fmt.Sprintf("defaulted-%d", i), class)
 			Eventually(func() error { return owner.Create(ctx, pod) }, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 			expectPriorityClass(ctx, pod, tenantDefault)
+		}
+
+		By("preserving the native priority and preemption policy on Merge")
+		for i, input := range []string{"", global.Name} {
+			pod := priorityClassPod(mergeNS.Name, fmt.Sprintf("merged-%d", i), input)
+			Eventually(func() error { return owner.Create(ctx, pod) }, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			expectPriorityClass(ctx, pod, global)
+			denied := priorityClassPod(mergeStrictNS.Name, fmt.Sprintf("merge-denied-%d", i), input)
+			err := owner.Create(ctx, denied)
+			Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("priority class %q at spec.priorityClassName is not allowed by namespace rule", global.Name))))
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(denied), &corev1.Pod{}))).To(BeTrue())
 		}
 
 		By("leaving the global default to namespaces without a class default")

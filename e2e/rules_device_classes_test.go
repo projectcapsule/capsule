@@ -58,7 +58,7 @@ var _ = Describe("DeviceClass namespace profiles", Label("tenant", "rules", "dev
 		a := &capsulev1beta2.Tenant{Name: prefix + "-a", Labels: map[string]string{"env": "e2e"}, Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{Kind: "User", Name: prefix + "-a"}}, Rules: []*rules.NamespaceRuleBodyTenant{
 			policy("named", rules.ActionTypeDeny, rules.ClassMatch{Expression: "^" + prefix + "-"}),
 			policy("named", rules.ActionTypeAllow, rules.ClassMatch{Exact: classes[:1]}),
-			policy("selected", rules.ActionTypeAllow, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"dra-pool": prefix + "-a"}}}),
+			policy("selected", rules.ActionTypeAllow, rules.ClassMatch{Exact: []string{prefix + "-not-created"}}, rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"dra-pool": prefix + "-a"}}}),
 			policy("named", rules.ActionTypeAudit, rules.ClassMatch{Exact: []string{classes[0], classes[2]}}),
 			{NamespaceRuleBodyNamespace: &rules.NamespaceRuleBodyNamespace{Enforce: &rules.NamespaceRuleEnforceBody{Action: rules.ActionTypeDeny, Metadata: []rules.MetadataRule{{APIGroups: []string{resources.GroupName}, Kinds: []string{kind}, Labels: map[string]rules.MetadataValueRule{"dra-denied": {Values: []apiruntime.ExpressionMatch{{Exact: []string{"true"}}}}}}}}}},
 		}}}
@@ -168,6 +168,9 @@ var _ = Describe("DeviceClass namespace profiles", Label("tenant", "rules", "dev
 		create(ownerA, claim(named, draExactRequests(classes[0])))
 		deny(ownerA, claim(named, draAlternativeRequests(classes[0], classes[2])), "firstAvailable[1].deviceClassName")
 		create(ownerA, claim(selected, draAlternativeRequests(classes[0], classes[1])))
+		By("matching an exact name independently of selector resolution")
+		create(ownerA, claim(selected, draAlternativeRequests(classes[0], prefix+"-not-created")))
+		deny(ownerA, claim(selected, draExactRequests(prefix+"-unresolved")), "does not exist")
 		deny(ownerA, claim(selected, draExactRequests(classes[2])), "not allowed")
 		create(ownerA, claim(other, draExactRequests(classes[2])))
 		create(ownerB, claim(isolated, draExactRequests(classes[2])))

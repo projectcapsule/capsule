@@ -27,6 +27,7 @@ func mutateIngressDefaults(
 	c client.Client,
 	decoder admission.Decoder,
 	namespace string,
+	options ...classRuleOptions,
 ) *admission.Response {
 	ingress, err := capsuleingress.FromRequest(req, decoder)
 	if err != nil {
@@ -50,6 +51,17 @@ func mutateIngressDefaults(
 
 	if allowed == nil || allowed.Default == "" {
 		return nil
+	}
+
+	if len(options) > 0 && req.Kind.Version == "v1" {
+		profile, err := classRules(ctx, req, c, namespace, tnt, options[0])
+		if err != nil {
+			return ad.ErroredResponse(err)
+		}
+
+		if profile.ingress {
+			return nil
+		}
 	}
 
 	var mutate bool

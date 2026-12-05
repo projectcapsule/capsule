@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -274,7 +276,7 @@ func BenchmarkWorkloadClassKindsAdmission(b *testing.B) {
 // created from the template — so this is the steady-state update cost.
 func BenchmarkTemplateClassUpdates(b *testing.B) {
 	for _, kind := range classKinds {
-		for _, mode := range []string{"allow-name", "allow-selector", "untargeted"} {
+		for _, mode := range []string{"allow-name", "allow-selector", "untargeted", "shutdown", "shutdown-edited"} {
 			b.Run(kind.name+"/"+mode, func(b *testing.B) {
 				h := TemplateRules(nil, nil, nil, nil)
 
@@ -291,6 +293,13 @@ func BenchmarkTemplateClassUpdates(b *testing.B) {
 				obj, req := kind.template(b, rules.ValidateDeployment, "gold")
 				req.Operation = admissionv1.Update
 				old := obj.DeepCopy()
+				if mode == "shutdown" || mode == "shutdown-edited" {
+					require.NoError(b, unstructured.SetNestedField(old.Object, int64(1), "spec", "replicas"))
+					require.NoError(b, unstructured.SetNestedField(obj.Object, int64(0), "spec", "replicas"))
+					if mode == "shutdown-edited" {
+						obj.Object["spec"].(map[string]any)["paused"] = true
+					}
+				}
 				reader := kind.fixture(b)
 
 				call := h.OnUpdate(nil, reader, old, obj, nil, events.NewDiscardRecorder(), &capsulev1beta2.Tenant{}, []*rules.NamespaceRuleBodyNamespace{body})
