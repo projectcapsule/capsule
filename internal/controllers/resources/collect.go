@@ -337,7 +337,15 @@ func (co *Collector) CollectNamespacedItems(
 	}
 
 	for _, item := range spec.NamespacedItems {
-		p, err := item.LoadResources(ctx, c, co.mapper, namespace, []labels.Selector{selector}, opts.Iterator.FastContext, opts.AllowClusterScopedObjects, opts.ValidatorNamespaces)
+		// Render once so source selection and selector-label removal use the same keys.
+		reference, err := item.LoadTemplated(opts.Iterator.FastContext)
+		if err != nil {
+			totalError = errors.Join(totalError, err)
+
+			continue
+		}
+
+		p, err := reference.LoadResources(ctx, c, co.mapper, namespace, []labels.Selector{selector}, nil, opts.AllowClusterScopedObjects, opts.ValidatorNamespaces)
 		if err != nil {
 			totalError = errors.Join(totalError, err)
 
@@ -345,15 +353,10 @@ func (co *Collector) CollectNamespacedItems(
 		}
 
 		// Remove the keys from the result by which they were sourced.
-		filterKeys := meta.LabelSelectorKeys(item.Selector)
+		filterKeys := meta.LabelSelectorKeys(reference.Selector)
 
 		for _, o := range p {
-			// Namespaced Items are different. Even if we allow cross namespace loading
-			// If a target namespace is given it always is used
-			if ns != nil && ns.GetName() != "" {
-				o.SetNamespace(ns.GetName())
-			}
-
+			// Keep the source identity until target collection decides whether to skip it.
 			k, ok := gvk.KeyFromUnstructured(o)
 			if ok {
 				if _, already := seen[k]; already {

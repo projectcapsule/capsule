@@ -121,6 +121,10 @@ var _ = Describe("TenantResource SSA", Label("replications", "namespace", "tenan
 		exerciseTenantResourceConditions(tnt.Name, baseNamespace, targetNamespaces[0], targetNamespaces[1])
 	})
 
+	It("renders source references while preserving tenant boundaries", Label("source-fast-template"), func() {
+		exerciseTenantResourceSourceTemplates(tnt, baseNamespace, targetNamespaces, tenantOwner)
+	})
+
 	AfterEach(func() {
 		cleanupTenantResourcesWithDefaultServiceAccount(
 			ctx,

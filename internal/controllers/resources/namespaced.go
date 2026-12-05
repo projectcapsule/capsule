@@ -521,8 +521,15 @@ func (r *namespacedResourceController) gatherResources(
 		ValidatorNamespaces:          tpl.NewNamespaceValidator(false, sets.New[string](tnt.Status.Namespaces...)),
 	}
 
+	source := &corev1.Namespace{Name: tntResource.GetNamespace()}
+
 	for resourceIndex, resource := range tntResource.Spec.Resources {
-		objs, err := r.collector.CollectNamespacedItems(ctx, c, opts, resource, &corev1.Namespace{Name: tntResource.GetNamespace()}, tnt)
+		// Source references use the parent's namespace; target collection derives its own context.
+		if len(resource.NamespacedItems) > 0 {
+			opts.Iterator = NewCollectorIteratorOptions(&tnt, source, resource)
+		}
+
+		objs, err := r.collector.CollectNamespacedItems(ctx, c, opts, resource, source, tnt)
 		if err != nil {
 			return err
 		}
