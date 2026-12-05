@@ -357,6 +357,36 @@ func TestCollectorAddToAccumulationClusterScopedObjects(t *testing.T) {
 	})
 }
 
+func TestCollectorNamespacedItemsRejectClusterScopedWhenAllowedGlobally(t *testing.T) {
+	t.Parallel()
+
+	mapper := k8smeta.NewDefaultRESTMapper([]schema.GroupVersion{{Version: "v1"}})
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}, k8smeta.RESTScopeRoot)
+
+	c := fake.NewClientBuilder().Build()
+	collector := NewCollector(c, mapper)
+	tnt := capsulev1beta2.Tenant{Name: "tenant"}
+	spec := capsulev1beta2.ResourceSpec{
+		NamespacedItems: []tpl.ResourceReference{{
+			APIVersion: "v1",
+			Kind:       "Namespace",
+			Name:       "missing-cluster-role-source",
+		}},
+	}
+	opts := CollectorOptions{
+		AllowClusterScopedObjects:    true,
+		AllowCrossNamespaceSelection: true,
+	}
+
+	_, err := collector.CollectNamespacedItems(t.Context(), c, opts, spec, nil, tnt)
+	if err == nil {
+		t.Fatal("expected cluster-scoped namespaced item to be rejected, got nil")
+	}
+	if !strings.Contains(err.Error(), "cluster-scoped kind v1/Namespace is not allowed") {
+		t.Fatalf("expected cluster-scoped kind error, got %v", err)
+	}
+}
+
 func TestCollectorAddsReplicationMetadataToGeneratorContext(t *testing.T) {
 	t.Parallel()
 
