@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -59,18 +60,27 @@ func TestManagedLabelProtectionIdentities(t *testing.T) {
 	for _, namespace := range []string{"", "tenant-a"} {
 		for _, operation := range []admissionv1.Operation{admissionv1.Create, admissionv1.Update, admissionv1.Delete} {
 			for _, actor := range []struct {
-				name  string
-				allow bool
+				name        string
+				groups      []string
+				allow       bool
+				allowDelete bool
 			}{
-				{"owner", false}, {"admin", true}, {"", false},
-				{users.ServiceAccountUsername("capsule-system", "capsule"), true},
-				{users.ServiceAccountUsername("tenant-a", "capsule"), false},
+				{name: "owner"}, {name: "admin", allow: true}, {name: ""},
+				{name: users.ServiceAccountUsername("capsule-system", "capsule"), allow: true},
+				{name: users.ServiceAccountUsername("tenant-a", "capsule")},
+				// The garbage collector deletes dependents whose owners are gone,
+				// under its own service account or, when kube-controller-manager
+				// runs without per-controller credentials, as kube-controller-manager.
+				{name: users.ServiceAccountUsername("kube-system", "generic-garbage-collector"), groups: users.ServiceAccountGroups("kube-system"), allowDelete: true},
+				{name: user.KubeControllerManager, allowDelete: true},
+				{name: users.ServiceAccountUsername("tenant-a", "generic-garbage-collector")},
+				{name: users.ServiceAccountUsername("kube-system", "deployment-controller"), groups: users.ServiceAccountGroups("kube-system")},
 			} {
 				t.Run(fmt.Sprintf("namespace=%s/%s/%s", namespace, operation, actor.name), func(t *testing.T) {
 					if namespace != "" {
 						require.NoError(t, client.IgnoreAlreadyExists(c.Create(t.Context(), &corev1.Namespace{Name: namespace})))
 					}
-					req := admission.Request{Namespace: namespace, Operation: operation, UserInfo: authenticationv1.UserInfo{Username: actor.name}}
+					req := admission.Request{Namespace: namespace, Operation: operation, UserInfo: authenticationv1.UserInfo{Username: actor.name, Groups: actor.groups}}
 					var call handlers.Func
 					switch operation {
 					case admissionv1.Create:
@@ -82,14 +92,14 @@ func TestManagedLabelProtectionIdentities(t *testing.T) {
 					}
 					*reads = 0
 					response := call(t.Context(), req)
-					if actor.allow {
+					if actor.allow || (actor.allowDelete && operation == admissionv1.Delete) {
 						require.Nil(t, response)
 					} else {
 						require.NotNil(t, response)
 						require.False(t, response.Allowed)
 						require.Contains(t, response.Result.Message, "Labeling resources as controller managed")
 					}
-					if actor.name == users.ServiceAccountUsername("capsule-system", "capsule") {
+					if actor.name == users.ServiceAccountUsername("capsule-system", "capsule") || (actor.allowDelete && operation == admissionv1.Delete) {
 						require.Zero(t, *reads)
 					}
 				})
@@ -113,6 +123,21 @@ func BenchmarkManagedLabelGuard(b *testing.B) {
 				h, c, reads := managedAdmissionFixture(b, tenants)
 				req := admission.Request{Kind: metav1.GroupVersionKind{Version: "v1", Kind: "Namespace"}, UserInfo: authenticationv1.UserInfo{Username: actor}}
 				call := h.OnCreate(c, c, nil, nil)
+				b.ReportAllocs()
+				for b.Loop() {
+					response := call(b.Context(), req)
+					if (response != nil && !response.Allowed) != (actor == "owner") {
+						b.Fatal("unexpected admission result")
+					}
+				}
+				b.ReportMetric(float64(*reads)/float64(b.N), "GET/op")
+			})
+		}
+		for _, actor := range []string{"owner", users.ServiceAccountUsername("kube-system", "generic-garbage-collector"), user.KubeControllerManager} {
+			b.Run(fmt.Sprintf("tenants=%d/delete/%s", tenants, actor), func(b *testing.B) {
+				h, c, reads := managedAdmissionFixture(b, tenants)
+				req := admission.Request{Operation: admissionv1.Delete, Kind: metav1.GroupVersionKind{Group: "capsule.clastix.io", Version: "v1beta2", Kind: "QuantityLedger"}, UserInfo: authenticationv1.UserInfo{Username: actor}}
+				call := h.OnDelete(c, c, nil, nil)
 				b.ReportAllocs()
 				for b.Loop() {
 					response := call(b.Context(), req)
