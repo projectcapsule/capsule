@@ -58,6 +58,12 @@ func BenchmarkControllerReplication(b *testing.B) {
 										Raw: []byte(fmt.Sprintf("{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":%q},\"data\":{\"tenant\":\"{{tenant.name}}\"}}", name)),
 									},
 								},
+								Generators: []capsulev1beta2.TemplateItemSpec{
+									{
+										MissingKey: "zero",
+										Template:   fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s-gen\ndata:\n  tenant: \"{{ $.tenant.metadata.name }}\"\n", name),
+									},
+								},
 							},
 						},
 					}
@@ -180,9 +186,9 @@ func BenchmarkControllerReplication(b *testing.B) {
 					if err := c.List(b.Context(), maps); err != nil {
 						b.Fatal(err)
 					}
-					want := count
+					want := count * 2
 					if kind == "namespace-watcher" {
-						want = 2
+						want = 4
 					}
 					if len(maps.Items) != want {
 						if err := c.Get(b.Context(), client.ObjectKeyFromObject(global), global); err != nil {

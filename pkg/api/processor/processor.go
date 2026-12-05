@@ -4,10 +4,13 @@
 package processor
 
 import (
+	"context"
+
 	k8smeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcapsule/capsule/pkg/api/meta"
 	celruntime "github.com/projectcapsule/capsule/pkg/runtime/cel"
 	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
 	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
@@ -32,6 +35,8 @@ type ProcessorOptions struct {
 	Adopt            bool
 	Force            bool
 	Owner            *metav1.OwnerReference
+	// PublishStatus persists intermediate inventory bridges before mutating live field managers.
+	PublishStatus func(ctx context.Context, items meta.ProcessedItems) error
 }
 
 // Scope narrows a reconciliation down to the items replicated into a
