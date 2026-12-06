@@ -165,7 +165,7 @@ func (p *Processor) pruneProcessedItem(
 	obj *unstructured.Unstructured,
 	itemErrors *int,
 ) bool {
-	if item.Policy != nil && item.Policy.ShouldOrphan() {
+	if opts.Sources.Contains(obj) || item.Policy != nil && item.Policy.ShouldOrphan() {
 		fieldOwner := opts.FieldOwnerPrefix + "/" + item.FieldOwner("")
 
 		err := p.resourceManager().Orphan(ctx, c, obj, fieldOwner, opts.Owner)

@@ -43,6 +43,7 @@ type Collector struct {
 }
 
 type CollectorOptions struct {
+	Sources                      *processor.SourceObjects
 	AllowClusterScopedObjects    bool
 	AllowCrossNamespaceSelection bool
 	Accumulator                  processor.Accumulator
@@ -314,6 +315,7 @@ func (co *Collector) CollectNamespacedItems(
 	var totalError error
 
 	seen := make(map[gvk.ResourceKey]*unstructured.Unstructured)
+	targets := make(map[gvk.ResourceKey]string)
 
 	log := log.FromContext(ctx)
 	tntNamespaces := sets.NewString(tnt.Status.Namespaces...)
@@ -369,6 +371,12 @@ func (co *Collector) CollectNamespacedItems(
 					continue
 				}
 
+				if err := checkSourceCollision(targets, k); err != nil {
+					return nil, err
+				}
+
+				opts.Sources.Insert(k)
+
 				log.V(6).Info("loaded resource",
 					"gvk", schema.GroupVersionKind{Group: k.Group, Version: k.Version, Kind: k.Kind}.String(),
 					"namespace", k.Namespace,
@@ -389,6 +397,23 @@ func (co *Collector) CollectNamespacedItems(
 	}
 
 	return seen, totalError
+}
+
+// Distinct inputs with one physical destination identity have no defined precedence.
+func checkSourceCollision(targets map[gvk.ResourceKey]string, source gvk.ResourceKey) error {
+	target := gvk.ResourceKey{Group: source.Group, Kind: source.Kind, Name: source.Name}
+	if namespace, exists := targets[target]; exists && namespace != source.Namespace {
+		first, second := namespace, source.Namespace
+		if first > second {
+			first, second = second, first
+		}
+
+		return fmt.Errorf("ambiguous replication sources for %s/%s %q in namespaces %q and %q", source.Group, source.Kind, source.Name, first, second)
+	}
+
+	targets[target] = source.Namespace
+
+	return nil
 }
 
 // Allows templating in.

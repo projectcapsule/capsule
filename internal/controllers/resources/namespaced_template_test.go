@@ -109,7 +109,7 @@ func BenchmarkTenantResourceSourceTemplates(b *testing.B) {
 								target := &corev1.Namespace{Name: tnt.Name + "-target", Labels: map[string]string{meta.TenantLabel: tnt.Name, "profile": "target"}}
 								err = bootstrap.gatherNamespacedResources(ctx, sources, logr.Discard(), parents[i], tnt, target, acc)
 							} else {
-								err = full.gatherResources(ctx, sources, logr.Discard(), parents[i], tnt, acc)
+								err = full.gatherResources(ctx, sources, logr.Discard(), parents[i], tnt, acc, &processor.SourceObjects{})
 							}
 							if mode == "denied" {
 								if err == nil || !strings.Contains(err.Error(), "cross-namespace selection is not allowed") || len(acc) != 0 {
@@ -195,7 +195,7 @@ func TestTenantResourceSourceTemplates(t *testing.T) {
 							err = r.gatherNamespacedResources(t.Context(), sourceClient, logr.Discard(), parent, tnt, target, acc)
 						} else {
 							r := &namespacedResourceController{collector: collector}
-							err = r.gatherResources(t.Context(), sourceClient, logr.Discard(), parent, tnt, acc)
+							err = r.gatherResources(t.Context(), sourceClient, logr.Discard(), parent, tnt, acc, nil)
 						}
 						require.Equal(t, original, parent, "rendering must preserve the authored references and selectors")
 						if test.wantError != "" {
@@ -288,7 +288,7 @@ func TestTenantResourceSourceIdentityAndRenderedLabels(t *testing.T) {
 						}
 					} else {
 						r := &namespacedResourceController{collector: collector}
-						require.NoError(t, r.gatherResources(t.Context(), c, logr.Discard(), parent, tnt, acc))
+						require.NoError(t, r.gatherResources(t.Context(), c, logr.Discard(), parent, tnt, acc, nil))
 					}
 					require.Len(t, acc, 2, "replicate to the parent and selected target, skipping the actual source")
 					var targets []string
@@ -310,7 +310,7 @@ func TestTenantResourceSourceIdentityAndRenderedLabels(t *testing.T) {
 	}
 }
 
-func TestCollectorDeduplicatesByActualSourceNamespace(t *testing.T) {
+func TestCollectorRejectsAmbiguousSourceNamespaces(t *testing.T) {
 	c, collector, tenants := tenantResourceTemplateFixture(t)
 	for _, tnt := range tenants {
 		parent := &corev1.Namespace{Name: tnt.Name + "-system"}
@@ -320,8 +320,15 @@ func TestCollectorDeduplicatesByActualSourceNamespace(t *testing.T) {
 		spec := capsulev1beta2.ResourceSpec{NamespacedItems: []tpl.ResourceReference{ref, other, ref, other}}
 		opts := CollectorOptions{Iterator: NewCollectorIteratorOptions(&tnt, parent, spec), ValidatorNamespaces: tpl.NewNamespaceValidator(false, sets.New(tnt.Status.Namespaces...))}
 		sources, err := collector.CollectNamespacedItems(t.Context(), c, opts, spec, parent, tnt)
+		require.ErrorContains(t, err, "ambiguous replication sources")
+		require.Nil(t, sources, "collisions must not produce partial replica inputs")
+		// Distinct names remain independent, and repeated references still deduplicate.
+		other.Name = tnt.Name + "-other"
+		require.NoError(t, c.Create(t.Context(), &corev1.ConfigMap{Name: other.Name, Namespace: tnt.Name + "-sources", Data: map[string]string{"source": tnt.Name + "-sources"}}))
+		spec.NamespacedItems = []tpl.ResourceReference{ref, other, ref, other}
+		sources, err = collector.CollectNamespacedItems(t.Context(), c, opts, spec, parent, tnt)
 		require.NoError(t, err)
-		require.Len(t, sources, 2, "same-name objects in different source namespaces must remain distinct")
+		require.Len(t, sources, 2)
 		var namespaces []string
 		for key, source := range sources {
 			require.Equal(t, key.Namespace, source.GetNamespace())
@@ -329,5 +336,32 @@ func TestCollectorDeduplicatesByActualSourceNamespace(t *testing.T) {
 			namespaces = append(namespaces, key.Namespace)
 		}
 		require.ElementsMatch(t, []string{parent.Name, tnt.Name + "-sources"}, namespaces)
+	}
+}
+
+func BenchmarkCollectorSourceCollision(b *testing.B) {
+	for _, count := range []int{1, 2} {
+		b.Run(fmt.Sprintf("tenants=%d", count), func(b *testing.B) {
+			c, collector, tenants := tenantResourceTemplateFixture(b)
+			calls := &mockclient.CallCounter{}
+			reader := interceptor.NewClient(c, calls.Interceptors())
+			ctx := ctrllog.IntoContext(b.Context(), logr.Discard())
+			spec := capsulev1beta2.ResourceSpec{NamespacedItems: []tpl.ResourceReference{
+				{APIVersion: "v1", Kind: "ConfigMap", Namespace: "{{namespace}}", Name: "{{tenant.name}}-config"},
+				{APIVersion: "v1", Kind: "ConfigMap", Namespace: "{{tenant.name}}-sources", Name: "{{tenant.name}}-config"},
+			}}
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, tnt := range tenants[:count] {
+					parent := &corev1.Namespace{Name: tnt.Name + "-system"}
+					opts := CollectorOptions{Sources: &processor.SourceObjects{}, Iterator: NewCollectorIteratorOptions(&tnt, parent, spec), ValidatorNamespaces: tpl.NewNamespaceValidator(false, sets.New(tnt.Status.Namespaces...))}
+					items, err := collector.CollectNamespacedItems(ctx, reader, opts, spec, parent, tnt)
+					if err == nil || !strings.Contains(err.Error(), "ambiguous replication sources") || len(items) != 0 {
+						b.Fatalf("collision was not rejected: %v", err)
+					}
+				}
+			}
+			calls.Report(b)
+		})
 	}
 }

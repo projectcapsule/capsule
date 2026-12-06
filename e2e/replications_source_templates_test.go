@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
@@ -95,14 +96,18 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 	}
 	assertReplicas(targets)
 
-	updateReference := func(reference template.ResourceReference) {
+	updateReference := func(references ...template.ResourceReference) {
 		GinkgoHelper()
 		Eventually(func() error {
 			fresh := &capsulev1beta2.TenantResource{}
 			if err := actor.Get(ctx, client.ObjectKeyFromObject(parent), fresh); err != nil {
 				return err
 			}
-			fresh.Spec.Resources[0].NamespacedItems = []template.ResourceReference{reference}
+			fresh.Spec.Resources[0].NamespacedItems = references
+			if fresh.Annotations == nil {
+				fresh.Annotations = map[string]string{}
+			}
+			fresh.Annotations[meta.ReconcileAnnotation] = rand.String(8)
 			return actor.Update(ctx, fresh)
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 	}
@@ -191,4 +196,88 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 	Expect(actor.Get(ctx, client.ObjectKeyFromObject(initialSource), unchanged)).To(Succeed())
 	Expect(unchanged.Data).To(Equal(initialSource.Data))
 	Expect(unchanged.Annotations).NotTo(HaveKey("template-target"))
+
+	By("releasing a tracked replica that becomes the named source without pruning its data")
+	Eventually(func() error {
+		fresh := &corev1.Namespace{}
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(alternate), fresh); err != nil {
+			return err
+		}
+		fresh.Labels[tenantResourceTargetLabel] = "false"
+		return k8sClient.Update(ctx, fresh)
+	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	promoted := &corev1.Secret{}
+	Expect(actor.Get(ctx, client.ObjectKey{Namespace: targets[0], Name: secret.Name}, promoted)).To(Succeed())
+	promotedUID := promoted.UID
+	promotedSource := template.ResourceReference{APIVersion: "v1", Kind: "Secret", Namespace: promoted.Namespace, Name: "{{tenant.name}}-external-secret"}
+	updateReference(promotedSource)
+	waitWatchReady(parent)
+	var remaining []string
+	for _, namespace := range destinations {
+		if namespace != promoted.Namespace {
+			remaining = append(remaining, namespace)
+		}
+	}
+	expectTenantResourceProcessedNamespaces(source, parent.Name, secret.Name, remaining)
+	Eventually(func(g Gomega) {
+		fresh := &corev1.Secret{}
+		g.Expect(actor.Get(ctx, client.ObjectKeyFromObject(promoted), fresh)).To(Succeed())
+		g.Expect(fresh.UID).To(Equal(promotedUID))
+		g.Expect(fresh.Data).To(Equal(promoted.Data))
+		for _, label := range []string{meta.CreatedByCapsuleLabel, meta.NewManagedByCapsuleLabel, meta.ReplicationProtectionLabel} {
+			g.Expect(fresh.Labels).NotTo(HaveKey(label))
+		}
+	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	Eventually(func() error {
+		fresh := &corev1.Secret{}
+		if err := actor.Get(ctx, client.ObjectKeyFromObject(promoted), fresh); err != nil {
+			return err
+		}
+		fresh.Data["promoted"] = []byte("true")
+		if err := actor.Update(ctx, fresh); err != nil {
+			return err
+		}
+		promoted = fresh
+		return nil
+	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	updateReference(promotedSource)
+	for _, namespace := range remaining {
+		Eventually(func(g Gomega) {
+			fresh := &corev1.Secret{}
+			g.Expect(actor.Get(ctx, client.ObjectKey{Namespace: namespace, Name: secret.Name}, fresh)).To(Succeed())
+			g.Expect(fresh.Data).To(Equal(promoted.Data))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	}
+
+	By("rejecting same-name sources from distinct namespaces before writing or pruning anything")
+	updateReference(promotedSource, template.ResourceReference{APIVersion: "v1", Kind: "Secret", Namespace: alternate.Name, Name: secret.Name})
+	Eventually(func(g Gomega) {
+		fresh := &capsulev1beta2.TenantResource{}
+		g.Expect(actor.Get(ctx, client.ObjectKeyFromObject(parent), fresh)).To(Succeed())
+		g.Expect(fresh.Status.ObservedGeneration).To(Equal(fresh.Generation))
+		ready := fresh.Status.Conditions.GetConditionByType(meta.ReadyCondition)
+		g.Expect(ready).NotTo(BeNil())
+		g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(ready.Message).To(ContainSubstring("ambiguous replication sources"))
+	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	for _, namespace := range append(append([]string{}, remaining...), promoted.Namespace) {
+		fresh := &corev1.Secret{}
+		Expect(actor.Get(ctx, client.ObjectKey{Namespace: namespace, Name: secret.Name}, fresh)).To(Succeed())
+		Expect(fresh.Data).To(Equal(promoted.Data))
+	}
+	Expect(actor.Get(ctx, client.ObjectKeyFromObject(secret), unchanged)).To(Succeed())
+	Expect(unchanged.Data).To(Equal(secret.Data))
+	Expect(foreignActor.Get(ctx, client.ObjectKeyFromObject(foreignSecret), unchanged)).To(Succeed())
+	Expect(unchanged.Data).To(Equal(foreignSecret.Data))
+
+	By("deleting the parent while retaining the released source and removing its replicas")
+	Expect(actor.Delete(ctx, parent)).To(Succeed())
+	for _, namespace := range remaining {
+		Eventually(func() bool {
+			return apierrors.IsNotFound(actor.Get(ctx, client.ObjectKey{Namespace: namespace, Name: secret.Name}, &corev1.Secret{}))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(BeTrue())
+	}
+	Expect(actor.Get(ctx, client.ObjectKeyFromObject(promoted), unchanged)).To(Succeed())
+	Expect(unchanged.UID).To(Equal(promotedUID))
+	Expect(unchanged.Data).To(Equal(promoted.Data))
 }

@@ -474,6 +474,7 @@ func (r *namespacedResourceController) reconcile(
 	}
 
 	acc := processor.Accumulator{}
+	sources := &processor.SourceObjects{}
 
 	// Gather Resources
 	if tntResource.DeletionTimestamp.IsZero() {
@@ -484,11 +485,15 @@ func (r *namespacedResourceController) reconcile(
 			tntResource,
 			*tnt,
 			acc,
+			sources,
 		)
 		if err != nil {
 			return err
 		}
 	}
+
+	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil)
+	opts.Sources = sources
 
 	return r.processor.Reconcile(
 		ctx,
@@ -496,7 +501,7 @@ func (r *namespacedResourceController) reconcile(
 		c,
 		&tntResource.Status.ProcessedItems,
 		acc,
-		replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil),
+		opts,
 	)
 }
 
@@ -507,6 +512,7 @@ func (r *namespacedResourceController) gatherResources(
 	tntResource *capsulev1beta2.TenantResource,
 	tnt capsulev1beta2.Tenant,
 	acc processor.Accumulator,
+	sources *processor.SourceObjects,
 ) (err error) {
 	replicationContext, err := newReplicationContext(tntResource)
 	if err != nil {
@@ -514,6 +520,7 @@ func (r *namespacedResourceController) gatherResources(
 	}
 
 	opts := CollectorOptions{
+		Sources:                      sources,
 		Accumulator:                  acc,
 		AllowCrossNamespaceSelection: false,
 		AllowClusterScopedObjects:    false,
