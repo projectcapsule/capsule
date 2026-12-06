@@ -8,7 +8,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -46,6 +49,12 @@ func (h *managedValidatingHandler) OnDelete(
 	recorder events.EventRecorder,
 ) handlers.Func {
 	return func(ctx context.Context, req admission.Request) *admission.Response {
+		// Managed objects carry controller owner references, so the garbage
+		// collector must be able to delete them once their owner is gone.
+		if isGarbageCollector(req.UserInfo.Username) {
+			return nil
+		}
+
 		user := handlers.ResolveAdmissionUser(ctx, c, req, h.configuration)
 		if user.IsAdmin() {
 			return nil
@@ -71,6 +80,17 @@ func (h *managedValidatingHandler) OnDelete(
 
 		return h.handle(ctx, req, c)
 	}
+}
+
+// garbageCollector is the identity of the kube-controller-manager garbage
+// collector when it runs with per-controller service account credentials.
+var garbageCollector = serviceaccount.MakeUsername(metav1.NamespaceSystem, "generic-garbage-collector")
+
+// isGarbageCollector reports whether username is the garbage collector's:
+// its own service account, or kube-controller-manager itself when it runs
+// without per-controller credentials.
+func isGarbageCollector(username string) bool {
+	return username == garbageCollector || username == user.KubeControllerManager
 }
 
 func (h *managedValidatingHandler) OnUpdate(
