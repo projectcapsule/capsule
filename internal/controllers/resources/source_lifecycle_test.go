@@ -26,7 +26,7 @@ import (
 )
 
 func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
-	for _, scenario := range []string{"promote replica", "release failure", "colliding sources", "split blocks", "reversed split blocks"} {
+	for _, scenario := range []string{"promote replica", "release failure", "delete after release failure", "colliding sources", "split blocks", "reversed split blocks"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, collector, _ := tenantResourceTemplateFixture(t)
 			scheme := runtime.NewScheme()
@@ -119,13 +119,29 @@ func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: "a"}, ns))
 			ns.Labels["profile"] = "source"
 			require.NoError(t, c.Update(t.Context(), ns))
-			if scenario == "release failure" {
+			if scenario == "release failure" || scenario == "delete after release failure" {
 				failRelease = true
 				require.ErrorContains(t, r.reconcile(t.Context(), c, parent), "pruning of 1 resources failed")
 				require.Len(t, parent.Status.ProcessedItems, 2, "retain cleanup records until release succeeds")
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))
 				require.Equal(t, before, promoted)
+				for _, item := range parent.Status.ProcessedItems {
+					if item.Namespace == "b" {
+						require.True(t, item.Policy.ShouldOrphan())
+					}
+				}
+				require.False(t, parent.Spec.Resources[0].Policy.ShouldOrphan(), "cleanup must copy the policy before changing it")
 				failRelease = false
+				if scenario == "delete after release failure" {
+					parent.DeletionTimestamp = new(metav1.Now())
+					require.NoError(t, r.reconcile(t.Context(), c, parent))
+					require.Empty(t, parent.Status.ProcessedItems)
+					require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))
+					require.Equal(t, before.UID, promoted.UID)
+					require.Equal(t, before.Data, promoted.Data)
+					require.NotContains(t, promoted.Labels, meta.ReplicationProtectionLabel)
+					return
+				}
 			}
 			require.NoError(t, r.reconcile(t.Context(), c, parent))
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))

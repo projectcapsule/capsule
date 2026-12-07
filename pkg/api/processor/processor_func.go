@@ -23,6 +23,7 @@ import (
 
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
+	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
 	"github.com/projectcapsule/capsule/pkg/runtime/ssa"
 )
 
@@ -135,15 +136,25 @@ func (p *Processor) pruneProcessedItems(
 	acc Accumulator,
 	opts ProcessorOptions,
 ) int {
+	type pendingPrune struct {
+		item meta.ObjectReferenceStatus
+		obj  *unstructured.Unstructured
+	}
+
+	var (
+		pending   []pendingPrune
+		departing map[gvk.ResourceKey][]string
+	)
+
 	itemErrors := 0
 
-	for _, item := range *processed {
+	for index, item := range *processed {
 		if _, exists := acc[item.GetKey("")]; exists {
 			continue
 		}
 
 		if item.LastApply.IsZero() {
-			processed.RemoveItem(item)
+			pending = append(pending, pendingPrune{item: item})
 
 			continue
 		}
@@ -153,7 +164,43 @@ func (p *Processor) pruneProcessedItems(
 			continue
 		}
 
-		if p.pruneProcessedItem(ctx, log, c, processed, opts, item, obj, &itemErrors) {
+		if opts.Sources.Contains(obj) {
+			// Persist safe cleanup intent even if release fails and the next
+			// reconcile runs after deletion, when sources are no longer gathered.
+			item.Policy = item.Policy.DeepCopy()
+			if item.Policy == nil {
+				item.Policy = &apiruntime.ResourceTemplatePolicy{}
+			}
+
+			item.Policy.Deletion = apiruntime.ResourceDeletionPolicyOrphan
+			(*processed)[index].Policy = item.Policy
+		}
+
+		if item.Policy != nil && item.Policy.ShouldOrphan() {
+			if departing == nil {
+				departing = make(map[gvk.ResourceKey][]string)
+			}
+
+			key, _ := gvk.KeyFromUnstructured(obj)
+			key.Version = ""
+			departing[key] = append(departing[key], opts.FieldOwnerPrefix+"/"+item.FieldOwner(""))
+		}
+
+		pending = append(pending, pendingPrune{item: item, obj: obj})
+	}
+
+	for _, candidate := range pending {
+		item, obj := candidate.item, candidate.obj
+		if item.LastApply.IsZero() {
+			processed.RemoveItem(item)
+
+			continue
+		}
+
+		key, _ := gvk.KeyFromUnstructured(obj)
+		key.Version = ""
+
+		if p.pruneProcessedItem(ctx, log, c, processed, opts, item, obj, departing[key], &itemErrors) {
 			continue
 		}
 
@@ -171,12 +218,13 @@ func (p *Processor) pruneProcessedItem(
 	opts ProcessorOptions,
 	item meta.ObjectReferenceStatus,
 	obj *unstructured.Unstructured,
+	departing []string,
 	itemErrors *int,
 ) bool {
-	if opts.Sources.Contains(obj) || item.Policy != nil && item.Policy.ShouldOrphan() {
+	if item.Policy != nil && item.Policy.ShouldOrphan() {
 		fieldOwner := opts.FieldOwnerPrefix + "/" + item.FieldOwner("")
 
-		err := p.resourceManager().Orphan(ctx, c, obj, fieldOwner, opts.Owner)
+		err := p.resourceManager().Orphan(ctx, c, obj, fieldOwner, opts.Owner, departing...)
 		if !failAndRecord(processed, itemErrors, item, "orphaning failed for item: ", err) {
 			processed.RemoveItem(item)
 		}

@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -12,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -19,8 +21,138 @@ import (
 	"github.com/projectcapsule/capsule/pkg/api"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/rbac"
+	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
 	"github.com/projectcapsule/capsule/pkg/template"
 )
+
+var _ = Describe("Replication source cleanup", Label("replications", "tenantresource", "globaltenantresource", "source-cleanup"), func() {
+	DescribeTable("releases sibling origins safely across retries and parent deletion", func(global, shared bool) {
+		ctx := context.Background()
+		prefix := "source-cleanup-" + rand.String(5)
+		owners, namespaces := watchNamespaces(prefix)
+		actor := impersonationClient(owners[0].Name, withDefaultGroups(nil))
+		foreignActor := impersonationClient(owners[1].Name, withDefaultGroups(nil))
+		source, target := namespaces[0].Name, namespaces[1].Name
+		bindServiceAccountToTenantResourceManager(source, "default", target)
+		foreign := &corev1.ConfigMap{Name: prefix, Namespace: namespaces[2].Name, Data: map[string]string{"key": "foreign"}}
+		Expect(foreignActor.Create(ctx, foreign)).To(Succeed())
+		block := capsulev1beta2.ResourceSpec{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": target}},
+			Policy:            &apiruntime.ResourceReplicationPolicy{Creation: apiruntime.ResourceCreationPolicyMerge, Protect: new(true), Deletion: apiruntime.ResourceDeletionPolicyRemove},
+			RawItems:          []capsulev1beta2.RawExtension{{Raw: []byte(fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":%q},"data":{"key":"retained"}}`, prefix))}},
+		}
+		common := capsulev1beta2.TenantResourceCommonSpec{ResyncPeriod: metav1.Duration{Duration: 24 * time.Hour}, Resources: []capsulev1beta2.ResourceSpec{block, *block.DeepCopy()}}
+		parent := createHealthReviewReplication(global, prefix, source, common, actor)
+		writer := actor
+		if global {
+			writer = k8sClient
+		}
+		waitWatchReady(parent)
+		_, status := replicationHealthObject(parent)
+		Expect(status.ProcessedItems).To(HaveLen(2))
+		original := &corev1.ConfigMap{}
+		key := client.ObjectKey{Namespace: target, Name: prefix}
+		Expect(actor.Get(ctx, key, original)).To(Succeed())
+		var peer client.Object
+		if shared {
+			By("retaining protection belonging to another live parent")
+			peerSpec := *common.DeepCopy()
+			peerSpec.Resources = peerSpec.Resources[:1]
+			peerSpec.Resources[0].Policy.Deletion = apiruntime.ResourceDeletionPolicyOrphan
+			peer = createHealthReviewReplication(global, prefix+"-peer", source, peerSpec, actor)
+			if global {
+				Eventually(func() error {
+					fresh := &capsulev1beta2.GlobalTenantResource{}
+					if err := writer.Get(ctx, client.ObjectKeyFromObject(peer), fresh); err != nil {
+						return err
+					}
+					fresh.Spec.TenantSelector.MatchLabels["projectcapsule.dev/watch-tenant"] = "0" + prefix
+					return writer.Update(ctx, fresh)
+				}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			}
+			waitWatchReady(peer)
+		}
+		const denial = "e2e injected source release failure"
+		var binding client.Object
+		if !shared {
+			binding = blockReplicationMetadataUpdates(prefix, target, []string{prefix}, fmt.Sprintf("has(object.metadata.labels) && '%s' in object.metadata.labels", meta.ReplicationProtectionLabel), denial)
+			probe := client.RawPatch(types.MergePatchType, []byte(fmt.Sprintf(`{"metadata":{"labels":{"%s":null}}}`, meta.ReplicationProtectionLabel)))
+			Eventually(func() error { return k8sClient.Patch(ctx, original, probe, client.DryRunAll) }, defaultTimeoutInterval, defaultPollInterval).Should(MatchError(ContainSubstring(denial)))
+		}
+		By("promoting the shared target to a source for its existing parent")
+		Eventually(func() error {
+			fresh, _ := replicationHealthObject(parent)
+			var spec *capsulev1beta2.TenantResourceCommonSpec
+			switch obj := fresh.(type) {
+			case *capsulev1beta2.TenantResource:
+				spec = &obj.Spec.TenantResourceCommonSpec
+			case *capsulev1beta2.GlobalTenantResource:
+				spec = &obj.Spec.TenantResourceCommonSpec
+			}
+			spec.Resources = []capsulev1beta2.ResourceSpec{{NamespaceSelector: block.NamespaceSelector.DeepCopy(), NamespacedItems: []template.ResourceReference{{APIVersion: "v1", Kind: "ConfigMap", Namespace: target, Name: prefix}}}}
+			return writer.Update(ctx, fresh)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		if shared {
+			waitWatchReady(parent)
+			_, status = replicationHealthObject(parent)
+			Expect(status.ProcessedItems).To(BeEmpty())
+		} else {
+			Eventually(func(g Gomega) {
+				fresh, status := replicationHealthObject(parent)
+				g.Expect(status.ObservedGeneration).To(Equal(fresh.GetGeneration()))
+				g.Expect(status.ProcessedItems).To(HaveLen(2))
+				for _, item := range status.ProcessedItems {
+					g.Expect(item.Policy.ShouldOrphan()).To(BeTrue())
+					g.Expect(item.Message).To(ContainSubstring(denial))
+				}
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		}
+		By("keeping source protection until cleanup can complete")
+		Expect(actor.Patch(ctx, original, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"source-cleanup":"denied"}}}`)))).To(MatchError(ContainSubstring("is managed by a")))
+		Expect(writer.Delete(ctx, parent)).To(Succeed())
+		if !shared {
+			Eventually(func(g Gomega) {
+				fresh, status := replicationHealthObject(parent)
+				g.Expect(fresh.GetDeletionTimestamp().IsZero()).To(BeFalse())
+				g.Expect(status.ProcessedItems).To(HaveLen(2))
+				for _, item := range status.ProcessedItems {
+					g.Expect(item.Policy.ShouldOrphan()).To(BeTrue())
+					g.Expect(item.Message).To(ContainSubstring(denial))
+				}
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			Expect(k8sClient.Delete(ctx, binding)).To(Succeed())
+		}
+		Eventually(func() bool { return apierrors.IsNotFound(writer.Get(ctx, client.ObjectKeyFromObject(parent), parent)) }, defaultTimeoutInterval, defaultPollInterval).Should(BeTrue())
+		if shared {
+			Expect(actor.Patch(ctx, original, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"source-cleanup":"denied"}}}`)))).To(MatchError(ContainSubstring("is managed by a")))
+			Expect(writer.Delete(ctx, peer)).To(Succeed())
+			Eventually(func() bool { return apierrors.IsNotFound(writer.Get(ctx, client.ObjectKeyFromObject(peer), peer)) }, defaultTimeoutInterval, defaultPollInterval).Should(BeTrue())
+		}
+		By("retaining source data and releasing every departing origin's lifecycle metadata")
+		Eventually(func() error {
+			fresh := &corev1.ConfigMap{}
+			if err := actor.Get(ctx, key, fresh); err != nil {
+				return err
+			}
+			if fresh.Annotations == nil {
+				fresh.Annotations = map[string]string{}
+			}
+			fresh.Annotations["source-cleanup"] = "allowed"
+			return actor.Update(ctx, fresh)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		actual := &corev1.ConfigMap{}
+		Expect(actor.Get(ctx, key, actual)).To(Succeed())
+		Expect(actual.UID).To(Equal(original.UID))
+		Expect(actual.Data).To(Equal(original.Data))
+		for _, label := range []string{meta.CreatedByCapsuleLabel, meta.NewManagedByCapsuleLabel, meta.ReplicationProtectionLabel, meta.ProtectedByCapsuleLabel} {
+			Expect(actual.Labels).NotTo(HaveKey(label))
+		}
+		Expect(foreignActor.Get(ctx, client.ObjectKeyFromObject(foreign), actual)).To(Succeed())
+		Expect(actual.UID).To(Equal(foreign.UID))
+		Expect(actual.Data).To(Equal(foreign.Data))
+		Expect(apierrors.IsForbidden(actor.Get(ctx, client.ObjectKeyFromObject(foreign), &corev1.ConfigMap{}))).To(BeTrue())
+	}, Entry("TenantResource release failure", false, false), Entry("GlobalTenantResource release failure", true, false), Entry("TenantResource shared parent", false, true), Entry("GlobalTenantResource shared parent", true, true))
+})
 
 func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source string, targets []string, owner rbac.UserSpec) {
 	GinkgoHelper()
@@ -327,6 +459,11 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 	freshParent := &capsulev1beta2.TenantResource{}
 	Expect(actor.Get(ctx, client.ObjectKeyFromObject(parent), freshParent)).To(Succeed())
 	requestBefore := freshParent.Annotations[meta.ReconcileAnnotation]
+	observer, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	Expect(err).NotTo(HaveOccurred())
+	updates, err := observer.Watch(ctx, &capsulev1beta2.TenantResourceList{}, &client.ListOptions{Namespace: parent.Namespace, Raw: &metav1.ListOptions{FieldSelector: "metadata.name=" + parent.Name, ResourceVersion: freshParent.ResourceVersion}})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(updates.Stop)
 	Eventually(func() error {
 		fresh := &corev1.Namespace{}
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: promoted.Namespace}, fresh); err != nil {
@@ -336,11 +473,19 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 		return k8sClient.Update(ctx, fresh)
 	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 	// A failed scoped gather/apply asks the full controller to report the error.
-	// Observing this request proves bootstrap attempted the conflicting block.
-	Eventually(func(g Gomega) {
-		g.Expect(actor.Get(ctx, client.ObjectKeyFromObject(parent), freshParent)).To(Succeed())
-		g.Expect(freshParent.Annotations[meta.ReconcileAnnotation]).NotTo(Equal(requestBefore))
-	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	// Watch from the captured version: the full controller can consume the
+	// notification annotation before the next polling GET observes it.
+	Eventually(func() string {
+		select {
+		case event, open := <-updates.ResultChan():
+			Expect(open).To(BeTrue(), "parent watch closed before the bootstrap notification")
+			updated, ok := event.Object.(*capsulev1beta2.TenantResource)
+			Expect(ok).To(BeTrue(), "unexpected parent watch event: %v", event)
+			return updated.Annotations[meta.ReconcileAnnotation]
+		default:
+			return requestBefore
+		}
+	}, defaultTimeoutInterval, defaultPollInterval).ShouldNot(Equal(requestBefore))
 	expectSourceConflict()
 	assertSourcesUnchanged()
 
