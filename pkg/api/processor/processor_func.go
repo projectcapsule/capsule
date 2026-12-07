@@ -34,6 +34,10 @@ func (p *Processor) Reconcile(
 	acc Accumulator,
 	opts ProcessorOptions,
 ) (err error) {
+	if err := opts.Sources.ValidateTargets(acc); err != nil {
+		return err
+	}
+
 	log.V(5).Info("starting pruning items", "present", len(*processed))
 
 	if itemErrors := p.pruneProcessedItems(ctx, log, c, processed, acc, opts); itemErrors > 0 {
@@ -86,6 +90,10 @@ func (p *Processor) ReconcileNamespace(
 	}
 
 	log.V(5).Info("starting scoped processing", "present", len(processed), "items", len(scoped))
+
+	if err := opts.Sources.ValidateTargets(scoped); err != nil {
+		return processed, err
+	}
 
 	if itemErrors := p.applyAccumulatedItems(ctx, log, c, &processed, scoped, opts); itemErrors > 0 {
 		return processed, fmt.Errorf("applying of %d resources failed", itemErrors)

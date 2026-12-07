@@ -367,11 +367,12 @@ func (r *NamespaceTrigger) replicateGlobal(
 	}
 
 	acc := processor.Accumulator{}
+	sources := &processor.SourceObjects{}
 
 	// Bailing out on a partial accumulation, as the full reconciliation does: reporting it
 	// would drop the status entries of the items which could not be gathered, making the
 	// full reconciliation lose track of them.
-	if err := r.gatherGlobalResources(ctx, c, log, tntResource, tnt, namespace, acc); err != nil {
+	if err := r.gatherGlobalResources(ctx, c, log, tntResource, tnt, namespace, acc, sources); err != nil {
 		return fmt.Errorf("failed to gather resources: %w", err)
 	}
 
@@ -384,6 +385,8 @@ func (r *NamespaceTrigger) replicateGlobal(
 	}
 
 	owner := meta.GetLooseOwnerReference(tntResource)
+	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, &owner)
+	opts.Sources = sources
 
 	items, reconcileErr := r.processor.ReconcileNamespace(
 		ctx,
@@ -391,7 +394,7 @@ func (r *NamespaceTrigger) replicateGlobal(
 		c,
 		tntResource.Status.ProcessedItems,
 		acc,
-		replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, &owner),
+		opts,
 		scope,
 	)
 
@@ -430,8 +433,9 @@ func (r *NamespaceTrigger) replicateNamespaced(
 	}
 
 	acc := processor.Accumulator{}
+	sources := &processor.SourceObjects{}
 
-	if err := r.gatherNamespacedResources(ctx, c, log, tntResource, tnt, namespace, acc); err != nil {
+	if err := r.gatherNamespacedResources(ctx, c, log, tntResource, tnt, namespace, acc, sources); err != nil {
 		return fmt.Errorf("failed to gather resources: %w", err)
 	}
 
@@ -443,6 +447,9 @@ func (r *NamespaceTrigger) replicateNamespaced(
 		return fmt.Errorf("replication cleanup has not been initialized")
 	}
 
+	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil)
+	opts.Sources = sources
+
 	// A TenantResource is namespaced, hence it cannot own objects living in another
 	// Namespace: no owner reference is set, mirroring the full reconciliation.
 	items, reconcileErr := r.processor.ReconcileNamespace(
@@ -451,7 +458,7 @@ func (r *NamespaceTrigger) replicateNamespaced(
 		c,
 		tntResource.Status.ProcessedItems,
 		acc,
-		replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil),
+		opts,
 		scope,
 	)
 
@@ -469,34 +476,36 @@ func (r *NamespaceTrigger) gatherGlobalResources(
 	tnt capsulev1beta2.Tenant,
 	namespace *corev1.Namespace,
 	acc processor.Accumulator,
+	inputs *processor.SourceObjects,
 ) error {
+	selected, err := r.selectedResourceBlocks(log, tnt, tntResource.Spec.Resources, namespace)
+	if err != nil || selected == nil {
+		return err
+	}
+
 	replicationContext, err := newReplicationContext(tntResource)
 	if err != nil {
 		return err
 	}
 
 	opts := CollectorOptions{
+		Sources:                   inputs,
 		Accumulator:               acc,
 		AllowClusterScopedObjects: true,
 		ReplicationContext:        replicationContext,
 	}
 
 	for resourceIndex, resource := range tntResource.Spec.Resources {
-		targeted, err := r.targetsNamespace(log, tnt, resource, namespace, resourceIndex)
-		if err != nil {
-			return err
-		}
-
-		if !targeted {
-			continue
-		}
-
 		// Sources are loaded cluster-wide, as they can live outside of the target Namespace.
 		opts.AllowCrossNamespaceSelection = true
 
 		sources, err := r.collector.CollectNamespacedItems(ctx, c, opts, resource, nil, tnt)
 		if err != nil {
 			return err
+		}
+
+		if !selected[resourceIndex] {
+			continue
 		}
 
 		opts.AllowCrossNamespaceSelection = false
@@ -516,6 +525,35 @@ func (r *NamespaceTrigger) gatherGlobalResources(
 	}
 
 	return nil
+}
+
+// Select destinations before reading sources. Once any block applies, collect
+// inputs from every block: even a non-targeting block can declare an object in
+// this namespace as a source that another block must not overwrite.
+func (r *NamespaceTrigger) selectedResourceBlocks(
+	log logr.Logger,
+	tnt capsulev1beta2.Tenant,
+	resources []capsulev1beta2.ResourceSpec,
+	namespace *corev1.Namespace,
+) ([]bool, error) {
+	selected := make([]bool, len(resources))
+	anySelected := false
+
+	for i, resource := range resources {
+		targeted, err := r.targetsNamespace(log, tnt, resource, namespace, i)
+		if err != nil {
+			return nil, err
+		}
+
+		selected[i] = targeted
+		anySelected = anySelected || targeted
+	}
+
+	if !anySelected {
+		return nil, nil
+	}
+
+	return selected, nil
 }
 
 // States whether the given resource specification is replicating on the given Namespace.
@@ -549,7 +587,13 @@ func (r *NamespaceTrigger) gatherNamespacedResources(
 	tnt capsulev1beta2.Tenant,
 	namespace *corev1.Namespace,
 	acc processor.Accumulator,
+	inputs *processor.SourceObjects,
 ) error {
+	selected, err := r.selectedResourceBlocks(log, tnt, tntResource.Spec.Resources, namespace)
+	if err != nil || selected == nil {
+		return err
+	}
+
 	replicationContext, err := newReplicationContext(tntResource)
 	if err != nil {
 		return err
@@ -564,6 +608,7 @@ func (r *NamespaceTrigger) gatherNamespacedResources(
 	// The very same boundaries of the full reconciliation: a Tenant owner must not be able to
 	// select cluster scoped objects, nor objects living outside of its own Namespaces.
 	opts := CollectorOptions{
+		Sources:                      inputs,
 		Accumulator:                  acc,
 		AllowCrossNamespaceSelection: false,
 		AllowClusterScopedObjects:    false,
@@ -577,15 +622,6 @@ func (r *NamespaceTrigger) gatherNamespacedResources(
 	}
 
 	for resourceIndex, resource := range tntResource.Spec.Resources {
-		targeted, err := r.targetsNamespace(log, tnt, resource, namespace, resourceIndex)
-		if err != nil {
-			return err
-		}
-
-		if !targeted {
-			continue
-		}
-
 		if len(resource.NamespacedItems) > 0 {
 			opts.Iterator = NewCollectorIteratorOptions(&tnt, source, resource)
 		}
@@ -593,6 +629,10 @@ func (r *NamespaceTrigger) gatherNamespacedResources(
 		sources, err := r.collector.CollectNamespacedItems(ctx, c, opts, resource, source, tnt)
 		if err != nil {
 			return err
+		}
+
+		if !selected[resourceIndex] {
+			continue
 		}
 
 		if err := r.collector.CollectForNamespace(

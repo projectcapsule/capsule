@@ -107,7 +107,7 @@ func BenchmarkTenantResourceSourceTemplates(b *testing.B) {
 							var err error
 							if scoped {
 								target := &corev1.Namespace{Name: tnt.Name + "-target", Labels: map[string]string{meta.TenantLabel: tnt.Name, "profile": "target"}}
-								err = bootstrap.gatherNamespacedResources(ctx, sources, logr.Discard(), parents[i], tnt, target, acc)
+								err = bootstrap.gatherNamespacedResources(ctx, sources, logr.Discard(), parents[i], tnt, target, acc, &processor.SourceObjects{})
 							} else {
 								err = full.gatherResources(ctx, sources, logr.Discard(), parents[i], tnt, acc, &processor.SourceObjects{})
 							}
@@ -192,7 +192,7 @@ func TestTenantResourceSourceTemplates(t *testing.T) {
 						if scoped {
 							target := &corev1.Namespace{Name: tnt.Name + "-target", Labels: map[string]string{meta.TenantLabel: tnt.Name, "profile": "target"}}
 							r := &NamespaceTrigger{collector: collector}
-							err = r.gatherNamespacedResources(t.Context(), sourceClient, logr.Discard(), parent, tnt, target, acc)
+							err = r.gatherNamespacedResources(t.Context(), sourceClient, logr.Discard(), parent, tnt, target, acc, &processor.SourceObjects{})
 						} else {
 							r := &namespacedResourceController{collector: collector}
 							err = r.gatherResources(t.Context(), sourceClient, logr.Discard(), parent, tnt, acc, nil)
@@ -284,7 +284,7 @@ func TestTenantResourceSourceIdentityAndRenderedLabels(t *testing.T) {
 							} else {
 								require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: namespace}, target))
 							}
-							require.NoError(t, r.gatherNamespacedResources(t.Context(), c, logr.Discard(), parent, tnt, target, acc))
+							require.NoError(t, r.gatherNamespacedResources(t.Context(), c, logr.Discard(), parent, tnt, target, acc, &processor.SourceObjects{}))
 						}
 					} else {
 						r := &namespacedResourceController{collector: collector}

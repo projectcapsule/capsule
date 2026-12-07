@@ -270,6 +270,93 @@ func exerciseTenantResourceSourceTemplates(tnt *capsulev1beta2.Tenant, source st
 	Expect(foreignActor.Get(ctx, client.ObjectKeyFromObject(foreignSecret), unchanged)).To(Succeed())
 	Expect(unchanged.Data).To(Equal(foreignSecret.Data))
 
+	updateBlocks := func(destinations []string) {
+		GinkgoHelper()
+		Eventually(func() error {
+			fresh := &capsulev1beta2.TenantResource{}
+			if err := actor.Get(ctx, client.ObjectKeyFromObject(parent), fresh); err != nil {
+				return err
+			}
+			first := *fresh.Spec.Resources[0].DeepCopy()
+			first.NamespacedItems = []template.ResourceReference{promotedSource}
+			second := *first.DeepCopy()
+			second.NamespacedItems = []template.ResourceReference{{APIVersion: "v1", Kind: "Secret", Namespace: alternate.Name, Name: secret.Name}}
+			if destinations != nil {
+				first.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": destinations[0]}}
+				second.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": destinations[1]}}
+			}
+			fresh.Spec.Resources = []capsulev1beta2.ResourceSpec{first, second}
+			return actor.Update(ctx, fresh)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	}
+	expectSourceConflict := func() {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			fresh := &capsulev1beta2.TenantResource{}
+			g.Expect(actor.Get(ctx, client.ObjectKeyFromObject(parent), fresh)).To(Succeed())
+			g.Expect(fresh.Status.ObservedGeneration).To(Equal(fresh.Generation))
+			ready := fresh.Status.Conditions.GetConditionByType(meta.ReadyCondition)
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(ready.Message).To(ContainSubstring("conflicts with a selected source"))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	}
+	assertSourcesUnchanged := func() {
+		GinkgoHelper()
+		for _, expected := range []*corev1.Secret{promoted, secret, foreignSecret} {
+			fresh := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(expected), fresh)).To(Succeed())
+			Expect(fresh.UID).To(Equal(expected.UID))
+			Expect(fresh.Data).To(Equal(expected.Data))
+		}
+	}
+	By("rejecting a source overwrite split across resource blocks")
+	updateBlocks(nil)
+	expectSourceConflict()
+	assertSourcesUnchanged()
+	Expect(actor.Get(ctx, client.ObjectKeyFromObject(parent), parent)).To(Succeed())
+	var retainedNamespaces []string
+	for _, item := range parent.Status.ProcessedItems {
+		retainedNamespaces = append(retainedNamespaces, item.Namespace)
+	}
+	Expect(retainedNamespaces).To(ConsistOf(remaining))
+
+	By("protecting a source declared in a block that does not select the bootstrapped namespace")
+	updateBlocks([]string{targets[1], promoted.Namespace})
+	expectSourceConflict()
+	freshParent := &capsulev1beta2.TenantResource{}
+	Expect(actor.Get(ctx, client.ObjectKeyFromObject(parent), freshParent)).To(Succeed())
+	requestBefore := freshParent.Annotations[meta.ReconcileAnnotation]
+	Eventually(func() error {
+		fresh := &corev1.Namespace{}
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: promoted.Namespace}, fresh); err != nil {
+			return err
+		}
+		fresh.Labels["projectcapsule.dev/source-conflict"] = rand.String(8)
+		return k8sClient.Update(ctx, fresh)
+	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	// A failed scoped gather/apply asks the full controller to report the error.
+	// Observing this request proves bootstrap attempted the conflicting block.
+	Eventually(func(g Gomega) {
+		g.Expect(actor.Get(ctx, client.ObjectKeyFromObject(parent), freshParent)).To(Succeed())
+		g.Expect(freshParent.Annotations[meta.ReconcileAnnotation]).NotTo(Equal(requestBefore))
+	}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	expectSourceConflict()
+	assertSourcesUnchanged()
+
+	By("allowing same-name inputs to supply disjoint namespace profiles")
+	updateBlocks([]string{targets[1], targets[2]})
+	waitWatchReady(parent)
+	expectTenantResourceProcessedNamespaces(source, parent.Name, secret.Name, []string{targets[1], targets[2]})
+	for i, expected := range []*corev1.Secret{promoted, secret} {
+		Eventually(func(g Gomega) {
+			fresh := &corev1.Secret{}
+			g.Expect(actor.Get(ctx, client.ObjectKey{Namespace: targets[i+1], Name: secret.Name}, fresh)).To(Succeed())
+			g.Expect(fresh.Data).To(Equal(expected.Data))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+	}
+	assertSourcesUnchanged()
+
 	By("deleting the parent while retaining the released source and removing its replicas")
 	Expect(actor.Delete(ctx, parent)).To(Succeed())
 	for _, namespace := range remaining {

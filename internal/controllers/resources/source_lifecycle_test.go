@@ -5,6 +5,7 @@ package resources
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ import (
 )
 
 func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
-	for _, scenario := range []string{"promote replica", "release failure", "colliding sources"} {
+	for _, scenario := range []string{"promote replica", "release failure", "colliding sources", "split blocks", "reversed split blocks"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, collector, _ := tenantResourceTemplateFixture(t)
 			scheme := runtime.NewScheme()
@@ -71,14 +72,42 @@ func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "b", Name: input.Name}, promoted))
 			before := promoted.DeepCopy()
 			parent.Spec.Resources[0].NamespacedItems[0].Namespace = "b"
-			if scenario == "colliding sources" {
+			if scenario == "colliding sources" || scenario == "split blocks" || scenario == "reversed split blocks" {
 				promoted.Data["value"] = "second source"
 				require.NoError(t, c.Update(t.Context(), promoted))
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))
 				before = promoted.DeepCopy()
-				parent.Spec.Resources[0].NamespacedItems = append(parent.Spec.Resources[0].NamespacedItems, template.ResourceReference{APIVersion: "v1", Kind: "ConfigMap", Name: input.Name, Namespace: "a"})
+				reference := template.ResourceReference{APIVersion: "v1", Kind: "ConfigMap", Name: input.Name, Namespace: "a"}
+				wantError := "ambiguous replication sources"
+				if scenario == "colliding sources" {
+					parent.Spec.Resources[0].NamespacedItems = append(parent.Spec.Resources[0].NamespacedItems, reference)
+				} else {
+					// Even a policy permitting adoption and forced content writes
+					// must not authorize overwriting selected inputs.
+					parent.Spec.Resources[0].Policy = &apiruntime.ResourceReplicationPolicy{Creation: apiruntime.ResourceCreationPolicyMerge, Force: true, Protect: new(false)}
+					block := *parent.Spec.Resources[0].DeepCopy()
+					block.NamespacedItems = []template.ResourceReference{reference}
+					parent.Spec.Resources = append(parent.Spec.Resources, block)
+					if scenario == "reversed split blocks" {
+						parent.Spec.Resources[0], parent.Spec.Resources[1] = parent.Spec.Resources[1], parent.Spec.Resources[0]
+					}
+					wantError = "conflicts with a selected source"
+				}
+				inventory := slices.Clone(parent.Status.ProcessedItems)
+				var snapshots []*corev1.ConfigMap
+				for _, namespace := range []string{"a", "b", "c", "other"} {
+					obj := &corev1.ConfigMap{}
+					require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: input.Name}, obj))
+					snapshots = append(snapshots, obj)
+				}
 				for range 20 {
-					require.ErrorContains(t, r.reconcile(t.Context(), c, parent), "ambiguous replication sources")
+					require.ErrorContains(t, r.reconcile(t.Context(), c, parent), wantError)
+				}
+				require.Equal(t, inventory, parent.Status.ProcessedItems)
+				for _, snapshot := range snapshots {
+					actual := &corev1.ConfigMap{}
+					require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(snapshot), actual))
+					require.Equal(t, snapshot, actual)
 				}
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))
 				require.Equal(t, before, promoted)

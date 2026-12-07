@@ -5,6 +5,7 @@ package processor
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -50,6 +51,97 @@ func TestSourceObjectsUsePhysicalIdentity(t *testing.T) {
 	}
 	require.False(t, sources.Contains(nil))
 	require.False(t, sources.Contains(&unstructured.Unstructured{}))
+}
+
+func TestSourceObjectsValidateTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		sourceNS  string
+		targetNS  string
+		version   string
+		wantError bool
+	}{
+		{"selected source", "tenant-a", "tenant-a", "v1", true},
+		{"other API version", "tenant-a", "tenant-a", "v2", true},
+		{"different namespace", "tenant-a", "tenant-b", "v1", false},
+		{"cluster source", "", "", "v1", true},
+		{"cluster source with logical target namespace", "", "tenant-a", "v1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sources := &SourceObjects{}
+			sources.Insert(gvk.ResourceKey{Version: "v1", Kind: "ConfigMap", Namespace: tc.sourceNS, Name: "config"})
+			obj := policyConfigMap(tc.targetNS, "config")
+			obj.SetAPIVersion(tc.version)
+			before := obj.DeepCopy()
+			acc := Accumulator{}
+			AccumulatorAdd(acc, gvk.NewResourceID(obj, "tenant-a", "raw"), AccumulatorObject{Object: obj})
+			if tc.wantError {
+				require.ErrorContains(t, sources.ValidateTargets(acc), "conflicts with a selected source")
+			} else {
+				require.NoError(t, sources.ValidateTargets(acc))
+			}
+			require.Equal(t, before, obj)
+			var absent *SourceObjects
+			require.NoError(t, absent.ValidateTargets(acc))
+			require.NoError(t, (&SourceObjects{}).ValidateTargets(acc))
+			require.NoError(t, sources.ValidateTargets(Accumulator{"nil": nil, "empty": {}, "objects": {Objects: &[]AccumulatorObject{{}, {Object: &unstructured.Unstructured{}}}}}))
+		})
+	}
+}
+
+func TestSourceConflictPreventsPruningAndScopedApply(t *testing.T) {
+	source := policyConfigMap("target", "source")
+	removed := policyConfigMap("other", "removed")
+	p, c := policyProcessor(source, removed)
+	sources := &SourceObjects{}
+	key, _ := gvk.KeyFromUnstructured(source)
+	sources.Insert(key)
+	current := meta.ProcessedItems{{ResourceID: gvk.NewResourceID(removed, "tenant-a", "raw"), LastApply: metav1.Now(), Created: true}}
+	before := slices.Clone(current)
+	acc := Accumulator{}
+	AccumulatorAdd(acc, gvk.NewResourceID(source, "tenant-a", "raw"), AccumulatorObject{Object: source})
+	opts := ProcessorOptions{Sources: sources, Prune: true}
+	require.ErrorContains(t, p.Reconcile(t.Context(), logr.Discard(), c, &current, acc, opts), "conflicts with a selected source")
+	require.Equal(t, before, current)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(removed), removed))
+	items, err := p.ReconcileNamespace(t.Context(), logr.Discard(), c, current, acc, opts, Scope{Tenant: "tenant-a", Namespace: "target"})
+	require.ErrorContains(t, err, "conflicts with a selected source")
+	require.Empty(t, items)
+	// Entries outside the requested scope remain irrelevant to bootstrap.
+	_, err = p.ReconcileNamespace(t.Context(), logr.Discard(), c, current, acc, opts, Scope{Tenant: "tenant-b", Namespace: "target"})
+	require.NoError(t, err)
+	require.Empty(t, c.applies)
+	require.Zero(t, c.metadataPatches)
+}
+
+func BenchmarkSourceTargetValidation(b *testing.B) {
+	for _, count := range []int{1, 32, 1024} {
+		for _, mode := range []string{"skip", "allow", "deny"} {
+			b.Run(fmt.Sprintf("items=%d/%s", count, mode), func(b *testing.B) {
+				sources := &SourceObjects{}
+				acc := Accumulator{}
+				for i := range count {
+					name := fmt.Sprintf("config-%d", i)
+					obj := policyConfigMap("target", name)
+					AccumulatorAdd(acc, gvk.NewResourceID(obj, "tenant-a", "replica"), AccumulatorObject{Object: obj})
+					if mode != "skip" {
+						namespace := "source"
+						if mode == "deny" {
+							namespace = "target"
+						}
+						sources.Insert(gvk.ResourceKey{Version: "v1", Kind: "ConfigMap", Namespace: namespace, Name: name})
+					}
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					err := sources.ValidateTargets(acc)
+					if (err != nil) != (mode == "deny") {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestSelectedSourceOrphansWhileOtherObjectsArePruned(t *testing.T) {

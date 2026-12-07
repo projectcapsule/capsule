@@ -25,7 +25,8 @@ type Processor struct {
 }
 
 type ProcessorOptions struct {
-	// Sources relinquishes lifecycle management of inputs without pruning their data.
+	// Sources protects inputs from writes and relinquishes lifecycle management
+	// without pruning their data.
 	Sources *SourceObjects
 	// TrackHealth captures target identity only for opt-in replication health checks.
 	TrackHealth      bool
