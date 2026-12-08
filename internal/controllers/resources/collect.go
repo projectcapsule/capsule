@@ -337,7 +337,9 @@ func (co *Collector) CollectNamespacedItems(
 	}
 
 	for _, item := range spec.NamespacedItems {
-		p, err := item.LoadResources(ctx, c, co.mapper, namespace, []labels.Selector{selector}, opts.Iterator.FastContext, opts.AllowClusterScopedObjects, opts.ValidatorNamespaces)
+		// Namespaced items are always accumulated for a target namespace, even for
+		// GlobalTenantResource, so cluster-scoped references are never valid here.
+		p, err := item.LoadResources(ctx, c, co.mapper, namespace, []labels.Selector{selector}, opts.Iterator.FastContext, false, opts.ValidatorNamespaces)
 		if err != nil {
 			totalError = errors.Join(totalError, err)
 
