@@ -43,6 +43,7 @@ type Collector struct {
 }
 
 type CollectorOptions struct {
+	Sources                      *processor.SourceObjects
 	AllowClusterScopedObjects    bool
 	AllowCrossNamespaceSelection bool
 	Accumulator                  processor.Accumulator
@@ -314,6 +315,7 @@ func (co *Collector) CollectNamespacedItems(
 	var totalError error
 
 	seen := make(map[gvk.ResourceKey]*unstructured.Unstructured)
+	targets := make(map[gvk.ResourceKey]string)
 
 	log := log.FromContext(ctx)
 	tntNamespaces := sets.NewString(tnt.Status.Namespaces...)
@@ -337,7 +339,15 @@ func (co *Collector) CollectNamespacedItems(
 	}
 
 	for _, item := range spec.NamespacedItems {
-		p, err := item.LoadResources(ctx, c, co.mapper, namespace, []labels.Selector{selector}, opts.Iterator.FastContext, opts.AllowClusterScopedObjects, opts.ValidatorNamespaces)
+		// Render once so source selection and selector-label removal use the same keys.
+		reference, err := item.LoadTemplated(opts.Iterator.FastContext)
+		if err != nil {
+			totalError = errors.Join(totalError, err)
+
+			continue
+		}
+
+		p, err := reference.LoadResources(ctx, c, co.mapper, namespace, []labels.Selector{selector}, nil, opts.AllowClusterScopedObjects, opts.ValidatorNamespaces)
 		if err != nil {
 			totalError = errors.Join(totalError, err)
 
@@ -345,15 +355,10 @@ func (co *Collector) CollectNamespacedItems(
 		}
 
 		// Remove the keys from the result by which they were sourced.
-		filterKeys := meta.LabelSelectorKeys(item.Selector)
+		filterKeys := meta.LabelSelectorKeys(reference.Selector)
 
 		for _, o := range p {
-			// Namespaced Items are different. Even if we allow cross namespace loading
-			// If a target namespace is given it always is used
-			if ns != nil && ns.GetName() != "" {
-				o.SetNamespace(ns.GetName())
-			}
-
+			// Keep the source identity until target collection decides whether to skip it.
 			k, ok := gvk.KeyFromUnstructured(o)
 			if ok {
 				if _, already := seen[k]; already {
@@ -365,6 +370,12 @@ func (co *Collector) CollectNamespacedItems(
 
 					continue
 				}
+
+				if err := checkSourceCollision(targets, k); err != nil {
+					return nil, err
+				}
+
+				opts.Sources.Insert(k)
 
 				log.V(6).Info("loaded resource",
 					"gvk", schema.GroupVersionKind{Group: k.Group, Version: k.Version, Kind: k.Kind}.String(),
@@ -386,6 +397,23 @@ func (co *Collector) CollectNamespacedItems(
 	}
 
 	return seen, totalError
+}
+
+// Distinct inputs with one physical destination identity have no defined precedence.
+func checkSourceCollision(targets map[gvk.ResourceKey]string, source gvk.ResourceKey) error {
+	target := gvk.ResourceKey{Group: source.Group, Kind: source.Kind, Name: source.Name}
+	if namespace, exists := targets[target]; exists && namespace != source.Namespace {
+		first, second := namespace, source.Namespace
+		if first > second {
+			first, second = second, first
+		}
+
+		return fmt.Errorf("ambiguous replication sources for %s/%s %q in namespaces %q and %q", source.Group, source.Kind, source.Name, first, second)
+	}
+
+	targets[target] = source.Namespace
+
+	return nil
 }
 
 // Allows templating in.

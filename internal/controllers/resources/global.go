@@ -420,6 +420,7 @@ func (r *globalResourceController) reconcile(
 	}()
 
 	acc := processor.Accumulator{}
+	sources := &processor.SourceObjects{}
 	owner := meta.GetLooseOwnerReference(tntResource)
 
 	// Gather Resources
@@ -431,11 +432,15 @@ func (r *globalResourceController) reconcile(
 			tntResource,
 			tntList,
 			acc,
+			sources,
 		)
 		if err != nil {
 			return err
 		}
 	}
+
+	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, &owner)
+	opts.Sources = sources
 
 	return r.processor.Reconcile(
 		ctx,
@@ -443,7 +448,7 @@ func (r *globalResourceController) reconcile(
 		c,
 		&tntResource.Status.ProcessedItems,
 		acc,
-		replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, &owner),
+		opts,
 	)
 }
 
@@ -454,6 +459,7 @@ func (r *globalResourceController) gatherResources(
 	tntResource *capsulev1beta2.GlobalTenantResource,
 	tnts capsulev1beta2.TenantList,
 	acc processor.Accumulator,
+	sources *processor.SourceObjects,
 ) error {
 	replicationContext, err := newReplicationContext(tntResource)
 	if err != nil {
@@ -461,6 +467,7 @@ func (r *globalResourceController) gatherResources(
 	}
 
 	opts := CollectorOptions{
+		Sources:                      sources,
 		Accumulator:                  acc,
 		AllowCrossNamespaceSelection: true,
 		AllowClusterScopedObjects:    true,

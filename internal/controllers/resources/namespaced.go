@@ -474,6 +474,7 @@ func (r *namespacedResourceController) reconcile(
 	}
 
 	acc := processor.Accumulator{}
+	sources := &processor.SourceObjects{}
 
 	// Gather Resources
 	if tntResource.DeletionTimestamp.IsZero() {
@@ -484,11 +485,15 @@ func (r *namespacedResourceController) reconcile(
 			tntResource,
 			*tnt,
 			acc,
+			sources,
 		)
 		if err != nil {
 			return err
 		}
 	}
+
+	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil)
+	opts.Sources = sources
 
 	return r.processor.Reconcile(
 		ctx,
@@ -496,7 +501,7 @@ func (r *namespacedResourceController) reconcile(
 		c,
 		&tntResource.Status.ProcessedItems,
 		acc,
-		replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil),
+		opts,
 	)
 }
 
@@ -507,6 +512,7 @@ func (r *namespacedResourceController) gatherResources(
 	tntResource *capsulev1beta2.TenantResource,
 	tnt capsulev1beta2.Tenant,
 	acc processor.Accumulator,
+	sources *processor.SourceObjects,
 ) (err error) {
 	replicationContext, err := newReplicationContext(tntResource)
 	if err != nil {
@@ -514,6 +520,7 @@ func (r *namespacedResourceController) gatherResources(
 	}
 
 	opts := CollectorOptions{
+		Sources:                      sources,
 		Accumulator:                  acc,
 		AllowCrossNamespaceSelection: false,
 		AllowClusterScopedObjects:    false,
@@ -521,8 +528,15 @@ func (r *namespacedResourceController) gatherResources(
 		ValidatorNamespaces:          tpl.NewNamespaceValidator(false, sets.New[string](tnt.Status.Namespaces...)),
 	}
 
+	source := &corev1.Namespace{Name: tntResource.GetNamespace()}
+
 	for resourceIndex, resource := range tntResource.Spec.Resources {
-		objs, err := r.collector.CollectNamespacedItems(ctx, c, opts, resource, &corev1.Namespace{Name: tntResource.GetNamespace()}, tnt)
+		// Source references use the parent's namespace; target collection derives its own context.
+		if len(resource.NamespacedItems) > 0 {
+			opts.Iterator = NewCollectorIteratorOptions(&tnt, source, resource)
+		}
+
+		objs, err := r.collector.CollectNamespacedItems(ctx, c, opts, resource, source, tnt)
 		if err != nil {
 			return err
 		}
