@@ -79,7 +79,15 @@ func (h *templateRules) validate(reader client.Reader, old, obj *unstructured.Un
 			}
 		}
 
-		if err := h.pod.validateWorkloadRules(ctx, req, reader, pod, obj, obj, tnt, recorder, enforce, oldPod); err != nil {
+		shutdown := false
+
+		if old != nil {
+			oldSpec, _ := old.Object["spec"].(map[string]any)
+			currentSpec, _ := obj.Object["spec"].(map[string]any)
+			shutdown = workloads.ShutdownOnly(gvk, oldSpec, currentSpec)
+		}
+
+		if err := h.pod.validateWorkloadRules(ctx, req, reader, pod, obj, obj, tnt, recorder, enforce, shutdown, oldPod); err != nil {
 			return rejection(strings.Join(path, ".")+": ", err)
 		}
 
@@ -117,6 +125,15 @@ func (h *templateRules) validateScale(ctx context.Context, reader client.Reader,
 
 	if uid := obj.GetUID(); uid != "" && uid != parent.GetUID() {
 		return handlers.ErroredResponse(fmt.Errorf("scale parent changed; retry"))
+	}
+
+	replicas, found, err := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+	if err != nil || !found {
+		return ad.Deny("scale replicas must be an integer")
+	}
+
+	if err := unstructured.SetNestedField(parent.Object, replicas, "spec", "replicas"); err != nil {
+		return ad.Deny(fmt.Sprintf("set scale parent replicas: %v", err))
 	}
 
 	pod, err := workloads.PodFromTemplate(parent)

@@ -28,7 +28,7 @@ jobs:
       - name: Setup CUE
         uses: cue-lang/setup-cue@b0e30e540a2dae47304ebf16586a5b2db023b61c # v2.0.0
         with:
-          version: v0.17.1
+          version: v0.18.0
       - name: Download Security Insights schema
         run: |
           curl --fail --silent --show-error --location --max-time 60 \

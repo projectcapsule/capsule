@@ -160,7 +160,7 @@ dev-install-gw-api-crds:
 
 # Distributions with a CSI snapshot controller ship these CRDs; keep theirs.
 SNAPSHOTTER         := none
-SNAPSHOTTER_VERSION := v8.7.0
+SNAPSHOTTER_VERSION := v8.7.1
 SNAPSHOTTER_LOOKUP  := kubernetes-csi/external-snapshotter
 dev-install-snapshot-crds:
 	@$(KUBECTL) get crd volumesnapshots.snapshot.storage.k8s.io >/dev/null 2>&1 || \
@@ -824,7 +824,7 @@ mockgen:
 	$(call go-install-tool,$(MOCKGEN),$(MOCKGEN_LOOKUP)@$(MOCKGEN_VERSION))
 
 GORELEASER          := $(LOCALBIN)/goreleaser
-GORELEASER_VERSION  := 2.20.2
+GORELEASER_VERSION  := 2.20.3
 GORELEASER_LOOKUP   := goreleaser/goreleaser
 goreleaser: ## Download goreleaser locally if necessary.
 		test -s $(GORELEASER) && $(GORELEASER) --version | grep -q $(GORELEASER_VERSION) ||  \

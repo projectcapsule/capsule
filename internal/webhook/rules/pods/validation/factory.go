@@ -262,19 +262,29 @@ func (h *podRules) validatePodRules(
 ) error {
 	enforceBodies = ruleengine.WorkloadEnforcement(enforceBodies, corev1.SchemeGroupVersion.WithKind("Pod"))
 
-	return h.validateWorkloadRules(ctx, req, reader, pod, pod, pod, tnt, recorder, enforceBodies, old...)
+	return h.validateWorkloadRules(ctx, req, reader, pod, pod, pod, tnt, recorder, enforceBodies, false, old...)
 }
 
 func (h *podRules) validateWorkloadRules(
 	ctx context.Context, req admission.Request, reader client.Reader, pod *corev1.Pod,
 	object client.Object, conditionObject any, tnt *capsulev1beta2.Tenant,
 	recorder events.EventRecorder, enforceBodies []*apirules.NamespaceRuleEnforceBody,
-	old ...*corev1.Pod,
+	shutdown bool, old ...*corev1.Pod,
 ) error {
+	// Only class checks are exempt during a pure stop. Other workload policies
+	// and their conditions remain part of the admission chain.
+	applies := func(body *apirules.NamespaceRuleEnforceBody) bool {
+		workload := body.Workloads
+		if shutdown {
+			workload.Classes = apirules.WorkloadClassEnforcement{}
+		}
+
+		return hasWorkloadPolicy(workload, req.SubResource, pod == nil || pod.Spec.OS == nil || pod.Spec.OS.Name != corev1.Windows)
+	}
 	conditional := false
 
 	for _, body := range enforceBodies {
-		if body != nil && len(body.Conditions) > 0 && hasWorkloadPolicy(body.Workloads, req.SubResource, pod == nil || pod.Spec.OS == nil || pod.Spec.OS.Name != corev1.Windows) {
+		if body != nil && len(body.Conditions) > 0 && applies(body) {
 			conditional = true
 
 			break
@@ -287,9 +297,7 @@ func (h *podRules) validateWorkloadRules(
 	var err error
 
 	enforceBodies, err = ruleengine.FilterEnforcementConditions(ctx, evaluator, conditionObject, enforceBodies,
-		func(body *apirules.NamespaceRuleEnforceBody) bool {
-			return hasWorkloadPolicy(body.Workloads, req.SubResource, pod == nil || pod.Spec.OS == nil || pod.Spec.OS.Name != corev1.Windows)
-		})
+		applies)
 	if err != nil {
 		return fmt.Errorf("enforce: %w", err)
 	}
@@ -306,6 +314,10 @@ func (h *podRules) validateWorkloadRules(
 
 	for i := range h.rules {
 		rule := &h.rules[i]
+		if shutdown && rule.templateUpdates {
+			continue
+		}
+
 		bodies := enforceBodies
 
 		// A create evaluates every rule that matched; only updates narrow them.

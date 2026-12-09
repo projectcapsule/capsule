@@ -389,12 +389,15 @@ func (m Manager) Disown(
 // relinquishing the fields applied by the previous manager. Capsule tracking
 // metadata is removed only when no other Capsule resource field owner remains.
 // Protection is removed only when no other owner of this controller remains.
+// Departing field owners identify sibling origins releasing this same target
+// together; they must not keep each other's lifecycle metadata alive.
 func (m Manager) Orphan(
 	ctx context.Context,
 	c client.Client,
 	obj *unstructured.Unstructured,
 	fieldOwner string,
 	ownerReference *metav1.OwnerReference,
+	departing ...string,
 ) error {
 	actual, err := m.scopedObjectReference(obj)
 	if err != nil {
@@ -416,6 +419,10 @@ func (m Manager) Orphan(
 	owners, err := m.resourceFieldOwners(ctx, actual, fieldOwner)
 	if err != nil {
 		return err
+	}
+
+	for _, sibling := range departing {
+		delete(owners, sibling)
 	}
 
 	patches := clt.RemoveOwnerReferencePatch(actual.GetOwnerReferences(), ownerReference)

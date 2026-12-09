@@ -21,7 +21,7 @@ import (
 func BenchmarkDeviceClassRulesAdmission(b *testing.B) {
 	for _, tenants := range []int{1, 100} {
 		for _, count := range []int{1, 32} {
-			for _, mode := range []string{"exact", "regex-warm", "regex-cold", "selector", "deny", "audit", "dry-run-audit", "dry-run-deny", "skip", "parallel"} {
+			for _, mode := range []string{"exact", "name-or-selector", "regex-warm", "regex-cold", "selector", "deny", "audit", "dry-run-audit", "dry-run-deny", "skip", "parallel"} {
 				b.Run(fmt.Sprintf("tenants=%d/rules=%d/%s", tenants, count, mode), func(b *testing.B) {
 					cl := newDRAClient(b)
 					for i := 0; i < tenants-1; i++ {
@@ -34,6 +34,8 @@ func BenchmarkDeviceClassRulesAdmission(b *testing.B) {
 							switch mode {
 							case "exact", "skip":
 								match.Exact = []string{"gpu-a"}
+							case "name-or-selector":
+								match = rules.ClassMatch{Exact: []string{"gpu-a"}, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tenant": "a"}}}
 							case "selector":
 								match = rules.ClassMatch{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"tenant": "a"}}}
 							default:

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
@@ -77,10 +76,7 @@ func recheckClaimTemplates(gvk schema.GroupVersionKind, req admission.Request) (
 		return false, fmt.Errorf("decode old workload spec: %w", err)
 	}
 
-	delete(currentSpec.Spec, field)
-	delete(previousSpec.Spec, field)
-
-	return !reflect.DeepEqual(currentSpec.Spec, previousSpec.Spec), nil
+	return !workloads.ShutdownOnly(gvk, previousSpec.Spec, currentSpec.Spec), nil
 }
 
 func claimScaleUp(req admission.Request) (bool, error) {

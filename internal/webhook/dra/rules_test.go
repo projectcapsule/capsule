@@ -6,6 +6,7 @@ package dra
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 
@@ -61,7 +62,9 @@ func TestNamespaceDeviceClassEnforcement(t *testing.T) {
 				{name: "selector rejects fallback", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, rules.ClassMatch{Selector: selector})}, requests: alternativeRequests("gpu-a", "gpu-other"), denied: "firstAvailable[1]", gets: 2},
 				{name: "all existing classes", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, all)}, requests: alternativeRequests("gpu-a", "gpu-other"), gets: 2},
 				{name: "duplicate reads", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, all)}, requests: alternativeRequests("gpu-a", "gpu-a"), gets: 1},
-				{name: "name or selector", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, rules.ClassMatch{Exact: []string{"gpu-other"}, Selector: selector})}, requests: exactRequests("gpu-a", "gpu-other"), gets: 2},
+				{name: "name or selector", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, rules.ClassMatch{Exact: []string{"gpu-other"}, Selector: selector})}, requests: exactRequests("gpu-a", "gpu-other"), gets: 1},
+				{name: "name before selector", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, all, rules.ClassMatch{Exact: []string{"missing"}})}, requests: exactRequests("missing")},
+				{name: "name or selector missing class", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, rules.ClassMatch{Exact: []string{"missing"}, Selector: selector})}, requests: exactRequests("missing")},
 				{name: "regex", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeAllow, rules.ClassMatch{Expression: "^gpu-[ab]$"})}, requests: alternativeRequests("gpu-a", "gpu-b")},
 				{name: "negated name", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeDeny, rules.ClassMatch{Exact: []string{"gpu-a"}, Negate: true})}, requests: exactRequests("gpu-other"), denied: "denied"},
 				{name: "later allow", rules: []*rules.NamespaceRuleBodyTenant{classBody(rules.ActionTypeDeny, all), classBody(rules.ActionTypeAllow, exact)}, requests: exactRequests("gpu-a"), gets: 1},
@@ -270,4 +273,40 @@ func TestDeviceClassSharedCachesAndControllerRequests(t *testing.T) {
 	request := draAdmissionRequest(t, "ResourceClaim", "ns-a", exactRequests("gpu-a"))
 	require.Nil(t, handler(t.Context(), request))
 	require.Equal(t, 1, regex.Stats())
+}
+
+func TestDeviceClassSelectorsReadOnlyWhenNeeded(t *testing.T) {
+	for _, mode := range []string{"name allow", "name deny", "selector failure", "audit failure"} {
+		t.Run(mode, func(t *testing.T) {
+			cl := newDRAClient(t)
+			matches := []rules.ClassMatch{{Selector: &metav1.LabelSelector{}}, {Exact: []string{"gpu-a"}}}
+			action := rules.ActionTypeAllow
+			if mode == "name deny" {
+				action = rules.ActionTypeDeny
+			}
+			if mode == "selector failure" {
+				matches = matches[:1]
+			}
+			if mode == "audit failure" {
+				action = rules.ActionTypeAudit
+			}
+			setClassRules(t, cl, "tenant-a", classBody(action, matches...))
+			cl.getErrorClass = "gpu-a"
+			response := DeviceClass(nil, nil, nil, nil).OnCreate(cl, cl, admission.NewDecoder(cl.Scheme()), events.NewDiscardRecorder())(t.Context(), draAdmissionRequest(t, "ResourceClaim", "ns-a", exactRequests("gpu-a")))
+			switch mode {
+			case "name allow":
+				require.Nil(t, response)
+				require.Zero(t, cl.deviceGets.Load())
+			case "name deny":
+				require.NotNil(t, response)
+				require.Contains(t, response.Result.Message, "denied by namespace rule")
+				require.Zero(t, cl.deviceGets.Load())
+			default:
+				require.NotNil(t, response)
+				require.EqualValues(t, http.StatusInternalServerError, response.Result.Code)
+				require.Contains(t, response.Result.Message, "device class lookup failed")
+				require.EqualValues(t, 1, cl.deviceGets.Load())
+			}
+		})
+	}
 }

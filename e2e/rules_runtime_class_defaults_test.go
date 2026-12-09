@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
+	"github.com/projectcapsule/capsule/pkg/api"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/rbac"
 	"github.com/projectcapsule/capsule/pkg/api/rules"
@@ -626,5 +627,30 @@ var _ = Describe("RuntimeClass default namespace profiles", Label("tenant", "rul
 
 		scheduled.Scheduling.NodeSelector[prefix+"/phase"] = "two"
 		createPod(owners[0], scheduledNS, "", scheduled, nil)
+		By("letting the effective namespace profile own class defaults alongside legacy fallback")
+		for _, tenant := range tenants {
+			Eventually(func() error {
+				current := &capsulev1beta2.Tenant{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(tenant), current); err != nil {
+					return err
+				}
+				current.Spec.RuntimeClasses = &api.DefaultAllowedListSpec{Default: custom.Name, Exact: []string{custom.Name, current.Name + "-default", current.Name + "-forced", forbidden.Name}}
+				return k8sClient.Update(ctx, current)
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		}
+		fallbackNS := newNamespace(0, "legacy-fallback")
+		Eventually(func(g Gomega) {
+			dry := runtimeClassPod(fallbackNS.Name, "legacy-probe-"+rand.String(6), "")
+			g.Expect(owners[0].Create(ctx, dry, client.DryRunAll)).To(Succeed())
+			g.Expect(dry.Spec.RuntimeClassName).To(HaveValue(Equal(custom.Name)))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		createPod(owners[0], fallbackNS, "", custom, nil)
+		createPod(owners[0], mergeNS, "", forced[0], nil)
+		createPod(owners[1], tenantBNS, "", defaults[1], nil)
+		deniedLegacyOverlap := newPod(mergeNS, forbidden.Name)
+		overlapErr := owners[0].Create(ctx, deniedLegacyOverlap)
+		Expect(overlapErr).To(MatchError(ContainSubstring("is denied by namespace rule")))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(deniedLegacyOverlap), &corev1.Pod{}))).To(BeTrue())
+
 	})
 })

@@ -5,6 +5,7 @@ package dra
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -70,15 +71,9 @@ func (h *deviceClass) OnCreate(_ client.Client, reader client.Reader, obj *unstr
 		}
 		// Irrelevant conditions and class reads are skipped even for tenants with
 		// unrelated namespace rules.
-		active, needsClass := false, tnt.Spec.DeviceClasses != nil
-		requireClass := false
-
+		active := false
 		for _, body := range enforce {
-			for _, match := range body.Devices.Classes.Device {
-				active = true
-				needsClass = needsClass || match.Selector != nil
-				requireClass = requireClass || (match.Selector != nil && body.Action.OrDefault() != rules.ActionTypeAudit)
-			}
+			active = active || len(body.Devices.Classes.Device) > 0
 		}
 
 		if !active && tnt.Spec.DeviceClasses == nil {
@@ -92,21 +87,17 @@ func (h *deviceClass) OnCreate(_ client.Client, reader client.Reader, obj *unstr
 			return ad.Deny(err.Error())
 		}
 
-		classes, response := h.readClasses(ctx, req, reader, obj, tnt, recorder, refs, needsClass)
+		classes, response := h.readClasses(ctx, req, reader, obj, tnt, recorder, refs, tnt.Spec.DeviceClasses != nil)
 		if response != nil {
 			return response
 		}
 
-		if requireClass {
-			for _, ref := range refs {
-				if classes[ref.Value] == nil {
-					return ad.Deny(fmt.Sprintf("DeviceClass %q does not exist at %s", ref.Value, ref.Path))
-				}
-			}
-		}
-
-		evaluation, err := h.evaluateClasses(refs, enforce, classes)
+		evaluation, err := h.evaluateClasses(ctx, reader, req.Kind.Version, refs, enforce, classes)
 		if err != nil {
+			if _, ok := errors.AsType[*deviceClassLookupError](err); ok {
+				return handlers.ErroredResponse(err)
+			}
+
 			return ad.Deny(err.Error())
 		}
 
@@ -169,7 +160,9 @@ func (h *deviceClass) readClasses(ctx context.Context, req admission.Request, re
 			}
 		}
 
-		classes[ref.Value] = class
+		if needsClass {
+			classes[ref.Value] = class
+		}
 
 		if allowed := tnt.Spec.DeviceClasses; allowed != nil {
 			if class == nil {
@@ -190,40 +183,77 @@ func (h *deviceClass) readClasses(ctx context.Context, req admission.Request, re
 	return classes, nil
 }
 
-func (h *deviceClass) evaluateClasses(refs []ruleengine.Value, enforce []*rules.NamespaceRuleEnforceBody, classes map[string]client.Object) (*ruleengine.Evaluation, error) {
-	return ruleengine.EvaluateEnforce(refs, enforce, ruleengine.Set[rules.ClassMatch, []ruleengine.Value]{
-		Name: "device class", EventReason: events.ReasonForbiddenDeviceClass,
-		Values:              func(values []ruleengine.Value) []ruleengine.Value { return values },
-		EvaluateEmptyValues: true,
-		Rules:               func(body *rules.NamespaceRuleEnforceBody) []rules.ClassMatch { return body.Devices.Classes.Device },
-		Matches: func(match rules.ClassMatch, ref ruleengine.Value) (ruleengine.Match, error) {
-			matched := false
+type deviceClassLookupError struct{ err error }
 
-			if len(match.Exact) > 0 || match.Expression != "" {
-				var err error
+func (e *deviceClassLookupError) Error() string { return e.err.Error() }
+func (e *deviceClassLookupError) Unwrap() error { return e.err }
 
-				matched, err = match.NameMatch().MatchesWithExpressionMatcher(h.regex, ref.Value)
+func (h *deviceClass) evaluateClasses(ctx context.Context, reader client.Reader, version string, refs []ruleengine.Value, enforce []*rules.NamespaceRuleEnforceBody, classes map[string]client.Object) (*ruleengine.Evaluation, error) {
+	evaluation := &ruleengine.Evaluation{}
+
+	for i, ref := range refs {
+		enforcing := false
+
+		result, err := ruleengine.EvaluateEnforce(refs[i:i+1], enforce, ruleengine.Set[rules.ClassMatch, []ruleengine.Value]{
+			Name: "device class", EventReason: events.ReasonForbiddenDeviceClass,
+			Values:              func(values []ruleengine.Value) []ruleengine.Value { return values },
+			EvaluateEmptyValues: true,
+			Rules: func(body *rules.NamespaceRuleEnforceBody) []rules.ClassMatch {
+				enforcing = body.Action.OrDefault() != rules.ActionTypeAudit
+
+				return rules.ClassesToMatch(body.Action, body.Devices.Classes.Device, h.regex, ref.Value)
+			},
+			Matches: func(match rules.ClassMatch, ref ruleengine.Value) (ruleengine.Match, error) {
+				if match.HasNameMatch() {
+					matched, err := match.NameMatch().MatchesWithExpressionMatcher(h.regex, ref.Value)
+					if err != nil || matched {
+						return ruleengine.Match{Matched: matched}, err
+					}
+				}
+
+				if match.Selector == nil {
+					return ruleengine.Match{}, nil
+				}
+
+				selector, err := h.selectors.GetOrCompile(match.Selector)
 				if err != nil {
 					return ruleengine.Match{}, err
 				}
-			}
 
-			if !matched && match.Selector != nil {
-				selector, compileErr := h.selectors.GetOrCompile(match.Selector)
-				if compileErr != nil {
-					return ruleengine.Match{}, compileErr
+				class, found := classes[ref.Value]
+				if !found {
+					class, err = utils.GetDeviceClassByName(ctx, reader, ref.Value, version)
+					if err != nil && !k8serrors.IsNotFound(err) {
+						return ruleengine.Match{}, &deviceClassLookupError{err: err}
+					}
+
+					if k8serrors.IsNotFound(err) {
+						class = nil
+					}
+
+					classes[ref.Value] = class
 				}
 
-				if class := classes[ref.Value]; class != nil {
-					matched = selector.Matches(labels.Set(class.GetLabels()))
+				if class == nil && enforcing {
+					return ruleengine.Match{}, fmt.Errorf("DeviceClass %q does not exist at %s", ref.Value, ref.Path)
 				}
-			}
 
-			return ruleengine.Match{Matched: matched}, nil
-		},
-		RuleDescription:    describeClassMatch,
-		AllowedDescription: "Allowed device classes",
-	})
+				return ruleengine.Match{Matched: class != nil && selector.Matches(labels.Set(class.GetLabels()))}, nil
+			},
+			RuleDescription: describeClassMatch, AllowedDescription: "Allowed device classes",
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		evaluation.Append(result)
+
+		if evaluation.Blocking != nil {
+			break
+		}
+	}
+
+	return evaluation, nil
 }
 
 func emitClassEvent(ctx context.Context, req admission.Request, obj client.Object, tnt *capsulev1beta2.Tenant, recorder events.EventRecorder, eventType, reason, action, message string) {

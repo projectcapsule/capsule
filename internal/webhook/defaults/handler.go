@@ -68,23 +68,25 @@ func (h *handler) OnUpdate(
 func (h *handler) mutate(ctx context.Context, req admission.Request, c client.Client, decoder admission.Decoder, readers ...client.Reader) *admission.Response {
 	var response *admission.Response
 
+	reader := client.Reader(c)
+	if len(readers) > 0 && readers[0] != nil {
+		reader = readers[0]
+	}
+
+	options := classRuleOptions{reader: reader, cfg: h.cfg}
+
 	switch req.Resource {
 	case metav1.GroupVersionResource{Group: capsulev1beta2.GroupVersion.Group, Version: "v1beta2", Resource: "tenantresources"},
 		metav1.GroupVersionResource{Group: capsulev1beta2.GroupVersion.Group, Version: "v1beta2", Resource: "globaltenantresources"}:
 		response = mutateReplicationPolicy(req, decoder, h.conditions)
 	case metav1.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}:
-		response = mutatePodDefaults(ctx, req, c, decoder, req.Namespace)
+		response = mutatePodDefaults(ctx, req, c, decoder, req.Namespace, options)
 	case metav1.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}:
-		reader := client.Reader(c)
-		if len(readers) > 0 && readers[0] != nil {
-			reader = readers[0]
-		}
-
-		response = mutatePVCDefaults(ctx, req, c, decoder, req.Namespace, storageRuleOptions{reader: reader, cfg: h.cfg})
+		response = mutatePVCDefaults(ctx, req, c, decoder, req.Namespace, options)
 	case metav1.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, metav1.GroupVersionResource{Group: "networking.k8s.io", Version: "v1beta1", Resource: "ingresses"}:
-		response = mutateIngressDefaults(ctx, req, h.version, c, decoder, req.Namespace)
+		response = mutateIngressDefaults(ctx, req, h.version, c, decoder, req.Namespace, options)
 	case metav1.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}:
-		response = mutateGatewayDefaults(ctx, req, c, decoder, req.Namespace)
+		response = mutateGatewayDefaults(ctx, req, c, decoder, req.Namespace, options)
 	}
 
 	if response == nil {

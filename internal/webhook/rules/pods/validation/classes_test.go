@@ -31,6 +31,7 @@ import (
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/internal/cache"
 	"github.com/projectcapsule/capsule/pkg/api/rules"
+	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
 	"github.com/projectcapsule/capsule/pkg/runtime/events"
 	"github.com/projectcapsule/capsule/pkg/runtime/workloads"
 )
@@ -1102,6 +1103,90 @@ func TestClassRulesScaleParents(t *testing.T) {
 				require.False(t, response.Allowed)
 				require.Contains(t, response.Result.Message, kind.denied("silver"))
 			})
+		}
+	}
+}
+
+func TestClassScaleConditionsUseRequestedReplicas(t *testing.T) {
+	compiler, err := cache.NewCELCache()
+	require.NoError(t, err)
+	for _, kind := range classKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			parent, _ := kind.template(t, rules.ValidateDeployment, "silver")
+			require.NoError(t, unstructured.SetNestedField(parent.Object, int64(0), "spec", "replicas"))
+			reader := kind.scaleFixture(t, parent)
+			body := kind.body(rules.ActionTypeDeny, classNames("silver"))
+			body.Enforce.Workloads.Targets = []rules.WorkloadValidationTarget{rules.ValidateDeployment}
+			body.Enforce.Conditions = []rules.AdmissionCondition{{Expression: "object.spec.replicas > 0 && request.subResource == 'scale'"}}
+			h := TemplateRules(nil, nil, nil, compiler)
+			response := h.OnUpdate(nil, reader, scaleObject(0, ""), scaleObject(2, ""), nil, events.NewDiscardRecorder(), &capsulev1beta2.Tenant{}, []*rules.NamespaceRuleBodyNamespace{body})(t.Context(), scaleRequest("apps", "deployments"))
+			require.NotNil(t, response)
+			require.Contains(t, response.Result.Message, kind.denied("silver"))
+			require.EqualValues(t, 1, reader.gets.Load())
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(parent.GroupVersionKind())
+			require.NoError(t, reader.Get(t.Context(), client.ObjectKeyFromObject(parent), stored))
+			replicas, _, err := unstructured.NestedInt64(stored.Object, "spec", "replicas")
+			require.NoError(t, err)
+			require.Zero(t, replicas, "projecting a scale request must not mutate the stored parent")
+		})
+	}
+}
+
+func TestTemplateClassesPermitOnlyPureShutdown(t *testing.T) {
+	compiler, err := cache.NewCELCache()
+	require.NoError(t, err)
+	for _, kind := range classKinds {
+		for _, target := range []rules.WorkloadValidationTarget{rules.ValidateDeployment, rules.ValidateStatefulSet, rules.ValidateReplicaSet, rules.ValidateReplicationController, rules.ValidateJob, rules.ValidateCronJob} {
+			for _, mode := range []string{"stop", "metadata", "template", "resume", "unchanged", "class condition error", "scheduler"} {
+				t.Run(kind.name+"/"+string(target)+"/"+mode, func(t *testing.T) {
+					old, req := kind.template(t, target, "silver")
+					field, before, after := "replicas", any(int64(2)), any(int64(0))
+					if target == rules.ValidateJob || target == rules.ValidateCronJob {
+						field, before, after = "suspend", false, true
+					}
+					require.NoError(t, unstructured.SetNestedField(old.Object, before, "spec", field))
+					obj := old.DeepCopy()
+					require.NoError(t, unstructured.SetNestedField(obj.Object, after, "spec", field))
+					body := kind.body(rules.ActionTypeDeny, classNames("silver"))
+					body.Enforce.Workloads.Targets = []rules.WorkloadValidationTarget{target}
+					switch mode {
+					case "metadata":
+						obj.SetAnnotations(map[string]string{"stopped": "true"})
+					case "template":
+						path := append(workloads.PodTemplatePath(obj.GroupVersionKind()), "spec", "schedulerName")
+						require.NoError(t, unstructured.SetNestedField(obj.Object, "blocked", path...))
+					case "resume":
+						old, obj = obj, old
+					case "unchanged":
+						obj = old.DeepCopy()
+					case "class condition error":
+						body.Enforce.Conditions = []rules.AdmissionCondition{{Expression: "object.missing.field == 'fail'"}}
+					case "scheduler":
+						path := append(workloads.PodTemplatePath(obj.GroupVersionKind()), "spec", "schedulerName")
+						require.NoError(t, unstructured.SetNestedField(old.Object, "blocked", path...))
+						require.NoError(t, unstructured.SetNestedField(obj.Object, "blocked", path...))
+						body.Enforce.Workloads.Placement.Schedulers = []apiruntime.ExpressionMatch{{Exact: []string{"blocked"}}}
+						body.Enforce.Conditions = []rules.AdmissionCondition{{Expression: "true"}}
+					}
+					req.Operation = admissionv1.Update
+					reader := kind.fixture(t)
+					response := TemplateRules(nil, nil, nil, compiler).OnUpdate(nil, reader, old, obj, nil, events.NewDiscardRecorder(), &capsulev1beta2.Tenant{}, []*rules.NamespaceRuleBodyNamespace{body})(t.Context(), req)
+					switch mode {
+					case "stop", "metadata", "class condition error":
+						require.Nil(t, response)
+					default:
+						require.NotNil(t, response)
+						require.False(t, response.Allowed)
+						if mode == "scheduler" {
+							require.Contains(t, response.Result.Message, "scheduler")
+						} else {
+							require.Contains(t, response.Result.Message, kind.denied("silver"))
+						}
+					}
+					require.Zero(t, reader.gets.Load(), "named rules and shutdown skips need no class reads")
+				})
+			}
 		}
 	}
 }

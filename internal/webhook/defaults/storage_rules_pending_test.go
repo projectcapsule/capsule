@@ -88,9 +88,9 @@ func TestStorageRulesCachedTenantMustNotHideCurrentProfile(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: "solar"}, cached))
 	cached.Spec.Rules = nil
 	req := pvcRequest(t, admissionv1.Create, ns, nil)
-	configured, err := hasStorageRules(t.Context(), req, c, ns, cached, storageRuleOptions{reader: c})
+	configured, err := classRules(t.Context(), req, c, ns, cached, classRuleOptions{reader: c})
 	require.NoError(t, err)
-	require.True(t, configured, "a stale cached Tenant must not hide the current namespace class mutation profile")
+	require.True(t, configured.storage, "a stale cached Tenant must not hide the current namespace class mutation profile")
 }
 
 func BenchmarkStorageLegacyDefaultFreshness(b *testing.B) {
