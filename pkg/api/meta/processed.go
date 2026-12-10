@@ -24,6 +24,41 @@ func (p *ProcessedItems) UpdateItem(item ObjectReferenceStatus) {
 	*p = append(*p, item)
 }
 
+// UpdateItems merges a batch of items in O(len(*p)+len(items)) time using a
+// ResourceID index while preserving existing entry order, UpdateItem condition
+// replacement semantics, and any concurrent items already present in *p.
+func (p *ProcessedItems) UpdateItems(items ProcessedItems) {
+	if len(items) == 0 {
+		return
+	}
+
+	if len(items) == 1 {
+		p.UpdateItem(items[0])
+
+		return
+	}
+
+	indexByID := make(map[gvk.ResourceID]int, len(*p)+len(items))
+
+	for i := range *p {
+		id := (*p)[i].ResourceID
+		if _, exists := indexByID[id]; !exists {
+			indexByID[id] = i
+		}
+	}
+
+	for _, item := range items {
+		if idx, exists := indexByID[item.ResourceID]; exists {
+			(*p)[idx].ObjectReferenceStatusCondition = item.ObjectReferenceStatusCondition
+
+			continue
+		}
+
+		indexByID[item.ResourceID] = len(*p)
+		*p = append(*p, item)
+	}
+}
+
 // Removes a condition by type.
 func (p *ProcessedItems) RemoveItem(item ObjectReferenceStatus) {
 	filtered := make(ProcessedItems, 0, len(*p))

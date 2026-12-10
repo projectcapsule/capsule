@@ -40,6 +40,107 @@ func (c *inventoryCheckpoint) start(items meta.ProcessedItems) {
 	}
 }
 
+func (c *inventoryCheckpoint) recordPublished(items meta.ProcessedItems) {
+	if c == nil || !c.started {
+		return
+	}
+
+	c.items.UpdateItems(items)
+}
+
+func bindFullStatusCallbacks[T client.Object](
+	opts *processor.ProcessorOptions,
+	statusClient client.Client,
+	reader client.Reader,
+	instance T,
+	factory func() T,
+	statusOf func(T) *capsulev1beta2.TenantResourceCommonStatus,
+	checkpoint *inventoryCheckpoint,
+) {
+	if statusClient == nil || reader == nil {
+		return
+	}
+
+	opts.PublishStatus = func(ctx context.Context, bridge meta.ProcessedItems) error {
+		return publishBridgeStatus(ctx, statusClient, reader, instance, factory, statusOf, checkpoint, bridge)
+	}
+
+	opts.ReadStatus = func(ctx context.Context) (meta.ProcessedItems, error) {
+		latest := factory()
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(instance), latest); err != nil {
+			return nil, err
+		}
+
+		return statusOf(latest).ProcessedItems, nil
+	}
+}
+
+func (p scopedStatusPatcher[T]) bindCallbacks(opts *processor.ProcessorOptions, instance T, scope processor.Scope) {
+	if p.client == nil || p.reader == nil {
+		return
+	}
+
+	opts.PublishStatus = func(ctx context.Context, bridge meta.ProcessedItems) error {
+		return publishBridgeStatus(ctx, p.client, p.reader, instance, p.factory, p.status, nil, bridge)
+	}
+
+	opts.ReadStatus = func(ctx context.Context) (meta.ProcessedItems, error) {
+		latest := p.factory()
+		if err := p.reader.Get(ctx, client.ObjectKeyFromObject(instance), latest); err != nil {
+			return nil, err
+		}
+
+		return p.status(latest).ProcessedItems.InScope(scope.Tenant, scope.Namespace), nil
+	}
+}
+
+func publishBridgeStatus[T client.Object](
+	ctx context.Context,
+	statusClient client.Client,
+	reader client.Reader,
+	instance T,
+	factory func() T,
+	statusOf func(T) *capsulev1beta2.TenantResourceCommonStatus,
+	checkpoint *inventoryCheckpoint,
+	bridge meta.ProcessedItems,
+) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		latest := factory()
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(instance), latest); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+
+		if latest.GetUID() != instance.GetUID() {
+			return apierrors.NewNotFound(capsulev1beta2.GroupVersion.WithResource("replications").GroupResource(), instance.GetName())
+		}
+
+		if !latest.GetDeletionTimestamp().IsZero() && !controllerutil.ContainsFinalizer(latest, meta.ControllerFinalizer) {
+			return apierrors.NewNotFound(capsulev1beta2.GroupVersion.WithResource("replications").GroupResource(), instance.GetName())
+		}
+
+		status := statusOf(latest)
+		original := status.DeepCopy()
+
+		status.ProcessedItems.UpdateItems(bridge)
+
+		status.UpdateStats()
+
+		if reflect.DeepEqual(*original, *status) {
+			checkpoint.recordPublished(bridge)
+
+			return nil
+		}
+
+		if err := statusClient.Status().Update(ctx, latest); err != nil {
+			return err
+		}
+
+		checkpoint.recordPublished(bridge)
+
+		return nil
+	})
+}
+
 func (c *inventoryCheckpoint) merge(latest, applied meta.ProcessedItems) (meta.ProcessedItems, bool) {
 	if c == nil {
 		return applied, false
