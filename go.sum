@@ -50,8 +50,8 @@ github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeO
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/fluxcd/cli-utils v1.5.0 h1:P1q+00JMvj5h9p6NJWX7f3a+LefsBnTpfTr60F1qHqA=
 github.com/fluxcd/cli-utils v1.5.0/go.mod h1:T0mmJRC9LZ6hSOzT4jU4cXYbFItFc+bpVLlkwIDb80c=
-github.com/fluxcd/pkg/apis/kustomize v1.23.0 h1:tT/sUURyh6ixQG4+Y/ZoUu+hh5/DQLRraWBgy42ubqQ=
-github.com/fluxcd/pkg/apis/kustomize v1.23.0/go.mod h1:Jm/LmEsqJIldhhTmhkORAq8JKVZK3ZV2Q88rntjGxEI=
+github.com/fluxcd/pkg/apis/kustomize v1.24.0 h1:Yp6xC7aB7cLVE241bX6YFlQnSM6uUwXg/OX4En/PHIQ=
+github.com/fluxcd/pkg/apis/kustomize v1.24.0/go.mod h1:sf+gEwRkjAh/dG1vaJCXahUr1k6LsrXLCNu6R7zoQFw=
 github.com/fluxcd/pkg/ssa v0.86.0 h1:CdmH4c5osrUSE2+xbAzNn4t+YVdEL7xmZsrVqMGZluA=
 github.com/fluxcd/pkg/ssa v0.86.0/go.mod h1:Vt0T1O/pCaV5Vcf6xZ395FL7nb+u6dYEeUv0nkVOdzc=
 github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHkI4W8=
