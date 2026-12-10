@@ -615,7 +615,7 @@ func (h *objectCalculationHandler) OnDelete(
 		}
 
 		for _, nscq := range namespacedcq.Items {
-			if !nscq.Status.HasClaimUID(uid) {
+			if nscq.DeletionTimestamp != nil || !nscq.Status.HasClaimUID(uid) {
 				continue
 			}
 
@@ -635,7 +635,7 @@ func (h *objectCalculationHandler) OnDelete(
 		}
 
 		for _, gcq := range globalcq.Items {
-			if !gcq.Status.HasClaimUID(uid) {
+			if gcq.DeletionTimestamp != nil || !gcq.Status.HasClaimUID(uid) {
 				continue
 			}
 

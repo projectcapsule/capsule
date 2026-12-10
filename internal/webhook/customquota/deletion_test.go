@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -57,6 +58,9 @@ func quotaAdmissionObject(global, terminating, ready bool, limit string) client.
 func quotaAdmissionFixture(t testing.TB, objects []client.Object, hooks interceptor.Funcs) (*objectCalculationHandler, client.Client, admission.Request) {
 	t.Helper()
 	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := capsulev1beta2.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -135,6 +139,123 @@ func BenchmarkCustomQuotaAdmissionLifecycle(b *testing.B) {
 					h, c, req := quotaAdmissionFixture(b, objects, calls.Interceptors())
 					req.DryRun = new(true)
 					call := h.OnCreate(c, c, nil, nil)
+					call(b.Context(), req)
+					calls.Reset()
+					b.ReportAllocs()
+					for b.Loop() {
+						call(b.Context(), req)
+					}
+					calls.Report(b)
+				})
+			}
+		}
+	}
+}
+
+func claimedQuotaAdmissionObject(global, terminating bool) client.Object {
+	obj := quotaAdmissionObject(global, terminating, true, "2")
+	claims := []capsulev1beta2.CustomQuotaClaimItem{{Name: "pod", Namespace: "tenant-a", UID: "pod-uid", Usage: resource.MustParse("1")}}
+	switch q := obj.(type) {
+	case *capsulev1beta2.CustomQuota:
+		q.Status.Claims = claims
+	case *capsulev1beta2.GlobalCustomQuota:
+		q.Status.Claims = claims
+	}
+	return obj
+}
+
+func TestDeleteHonorsCustomQuotaLifecycle(t *testing.T) {
+	for _, global := range []bool{false, true} {
+		for _, terminating := range []bool{false, true} {
+			for _, ledgerExists := range []bool{false, true} {
+				t.Run(fmt.Sprintf("global=%t/terminating=%t/ledgerExists=%t", global, terminating, ledgerExists), func(t *testing.T) {
+					obj := claimedQuotaAdmissionObject(global, terminating)
+					ledgerKey := client.ObjectKey{Namespace: "tenant-a", Name: obj.GetName()}
+					liveNamespace := configuration.ControllerNamespace()
+					if global {
+						ledgerKey.Namespace, liveNamespace = liveNamespace, ledgerKey.Namespace
+					}
+					// A live quota in the other DELETE loop must still be processed.
+					live := claimedQuotaAdmissionObject(!global, false)
+					live.SetName("live")
+					liveKey := client.ObjectKey{Namespace: liveNamespace, Name: "live"}
+					objects := []client.Object{&corev1.Namespace{Name: "tenant-a"}, obj, live, ledgerForTest(liveKey, "1")}
+					if ledgerExists {
+						objects = append(objects, ledgerForTest(ledgerKey, "1"))
+					}
+					ledgerGets := 0
+					h, c, req := quotaAdmissionFixture(t, objects, interceptor.Funcs{
+						Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+							if key == ledgerKey {
+								if _, ok := obj.(*capsulev1beta2.QuantityLedger); ok {
+									ledgerGets++
+								}
+							}
+							return c.Get(ctx, key, obj, opts...)
+						},
+					})
+					req.Operation = admissionv1.Delete
+					req.OldObject = runtime.RawExtension{Object: &corev1.Pod{Name: "pod", Namespace: "tenant-a", UID: "pod-uid"}}
+					resp := h.OnDelete(c, c, nil, nil)(t.Context(), req)
+					if !terminating && !ledgerExists {
+						if resp == nil || resp.Allowed || !strings.Contains(resp.Result.Message, "quantityledgers") || !strings.Contains(resp.Result.Message, "not found") {
+							t.Fatalf("missing live ledger must remain an error: %#v", resp)
+						}
+						return
+					}
+					if resp != nil {
+						t.Fatalf("delete must be allowed: %#v", resp)
+					}
+					if terminating && ledgerGets != 0 {
+						t.Fatalf("terminating quota read its ledger %d times", ledgerGets)
+					}
+					ledger := &capsulev1beta2.QuantityLedger{}
+					if err := c.Get(t.Context(), liveKey, ledger); err != nil {
+						t.Fatal(err)
+					}
+					if len(ledger.Status.PendingDeletes) != 1 || ledger.Status.PendingDeletes[0].ObjectRef.UID != "pod-uid" {
+						t.Fatalf("live quota did not record the claimed pod deletion: %#v", ledger.Status.PendingDeletes)
+					}
+					if ledgerExists {
+						if err := c.Get(t.Context(), ledgerKey, ledger); err != nil {
+							t.Fatal(err)
+						}
+						want := 1
+						if terminating {
+							want = 0
+						}
+						if len(ledger.Status.PendingDeletes) != want {
+							t.Fatalf("pending deletes = %d, want %d", len(ledger.Status.PendingDeletes), want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func BenchmarkCustomQuotaDeleteLifecycle(b *testing.B) {
+	for _, global := range []bool{false, true} {
+		for _, tenants := range []int{1, 1000} {
+			for _, state := range []string{"live", "terminating", "missing-live"} {
+				b.Run(fmt.Sprintf("global=%t/tenants=%d/%s", global, tenants, state), func(b *testing.B) {
+					obj := claimedQuotaAdmissionObject(global, state == "terminating")
+					objects := []client.Object{&corev1.Namespace{Name: "tenant-a"}, obj}
+					if state == "live" {
+						namespace := "tenant-a"
+						if global {
+							namespace = configuration.ControllerNamespace()
+						}
+						objects = append(objects, ledgerForTest(client.ObjectKey{Namespace: namespace, Name: "pods"}, "1"))
+					}
+					for i := range tenants {
+						objects = append(objects, &capsulev1beta2.Tenant{Name: fmt.Sprintf("tenant-%d", i)})
+					}
+					calls := &mockclient.CallCounter{}
+					h, c, req := quotaAdmissionFixture(b, objects, calls.Interceptors())
+					req.Operation = admissionv1.Delete
+					req.OldObject = runtime.RawExtension{Object: &corev1.Pod{Name: "pod", Namespace: "tenant-a", UID: "pod-uid"}}
+					call := h.OnDelete(c, c, nil, nil)
 					call(b.Context(), req)
 					calls.Reset()
 					b.ReportAllocs()

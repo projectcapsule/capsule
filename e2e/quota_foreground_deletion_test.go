@@ -175,6 +175,19 @@ var _ = Describe("Quota foreground deletion", Label("ledger", "quota-deletion"),
 			g.Expect(current.Spec.TargetRef.UID).To(Equal(quotas[0].GetUID()))
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 
+		claimedPod := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespaces[0].Name, Name: "allowed-one"}, claimedPod)).To(Succeed())
+		Eventually(func(g Gomega) {
+			current := newQuota(0)
+			expectReady(g, current)
+			switch q := current.(type) {
+			case *capsulev1beta2.CustomQuota:
+				g.Expect(q.Status.HasClaimUID(claimedPod.UID)).To(BeTrue())
+			case *capsulev1beta2.GlobalCustomQuota:
+				g.Expect(q.Status.HasClaimUID(claimedPod.UID)).To(BeTrue())
+			}
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
 		By("starting foreground deletion while retaining the quota with a test finalizer")
 		Expect(k8sClient.Delete(ctx, quotas[0], client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
 		Eventually(func(g Gomega) {
@@ -187,6 +200,12 @@ var _ = Describe("Quota foreground deletion", Label("ledger", "quota-deletion"),
 				g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespaces[0].Name, Name: native.GetResourceQuotaName()}, &corev1.ResourceQuota{}))).To(BeTrue(), "garbage collection must remove quota A's projected ResourceQuota")
 			}
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		By("deleting a previously claimed pod after ledger removal while the quota is still terminating")
+		Expect(actorA.CoreV1().Pods(namespaces[0].Name).Delete(ctx, claimedPod.Name, metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})).To(Succeed())
+		Eventually(func() error {
+			return k8sClient.Get(ctx, client.ObjectKeyFromObject(claimedPod), &corev1.Pod{})
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Satisfy(apierrors.IsNotFound))
 
 		By("admitting a matching create after quota A's ledger is gone, before releasing its finalizer")
 		pod := MakePod(namespaces[0].Name, "after-deletion", nil, nil, "nginx:1.27.0", "", "")
