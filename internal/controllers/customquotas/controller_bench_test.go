@@ -128,3 +128,40 @@ func BenchmarkControllerCustomQuota(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkControllerCustomQuotaTerminating(b *testing.B) {
+	for _, global := range []bool{false, true} {
+		for _, tenants := range []int{1, 1000} {
+			b.Run(fmt.Sprintf("global=%t/tenants=%d", global, tenants), func(b *testing.B) {
+				scheme := runtime.NewScheme()
+				if err := corev1.AddToScheme(scheme); err != nil {
+					b.Fatal(err)
+				}
+				if err := capsulev1beta2.AddToScheme(scheme); err != nil {
+					b.Fatal(err)
+				}
+				obj := customQuotaTestObject(global)
+				now := metav1.Now()
+				obj.SetDeletionTimestamp(&now)
+				objects := []client.Object{obj}
+				for i := range tenants {
+					name := fmt.Sprintf("unrelated-%d", i)
+					objects = append(objects, &capsulev1beta2.Tenant{Name: name}, &corev1.Namespace{Name: name})
+				}
+				calls := &mockclient.CallCounter{}
+				c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+					WithStatusSubresource(&capsulev1beta2.CustomQuota{}, &capsulev1beta2.GlobalCustomQuota{}, &capsulev1beta2.QuantityLedger{}).
+					WithInterceptorFuncs(calls.Interceptors()).Build()
+				r := customQuotaTestReconciler(b, c, global)
+				req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)}
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := r.Reconcile(b.Context(), req); err != nil {
+						b.Fatal(err)
+					}
+				}
+				calls.Report(b)
+			})
+		}
+	}
+}
