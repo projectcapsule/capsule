@@ -257,3 +257,57 @@ func TestHealthMetricFollowsCommitOrderWhenApplyReturnsLast(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedBridgePublicationPreservesConcurrentFullReconcileInventory(t *testing.T) {
+	for _, global := range []bool{false, true} {
+		t.Run(fmt.Sprintf("global=%t", global), func(t *testing.T) {
+			_, c, parent, _ := healthFixture(t, global)
+			_, status := healthSource(parent)
+			baseItem := *status.ProcessedItems[0].DeepCopy()
+			baseItem.Name = "migrating-target"
+			status.ProcessedItems = meta.ProcessedItems{baseItem}
+			require.NoError(t, c.Status().Update(t.Context(), parent))
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(parent), parent))
+
+			scopedSnapshot := parent.DeepCopyObject().(client.Object)
+			_, snapshotStatus := healthSource(scopedSnapshot)
+			scopedBridge := append(meta.ProcessedItems(nil), snapshotStatus.ProcessedItems...)
+			bridgedItem := baseItem
+			bridgedItem.Origin = "0/generator-0-0"
+			scopedBridge = append(scopedBridge, bridgedItem)
+
+			concurrent := baseItem
+			concurrent.Name = "concurrent-full-target"
+			concurrent.Origin = "1/template-0"
+			_, liveStatus := healthSource(parent)
+			liveStatus.ProcessedItems = append(liveStatus.ProcessedItems, concurrent)
+			require.NoError(t, c.Status().Update(t.Context(), parent))
+
+			patcher := scopedStatusPatcher[client.Object]{
+				client:  c,
+				reader:  c,
+				factory: func() client.Object { return scopedSnapshot.DeepCopyObject().(client.Object) },
+				status: func(obj client.Object) *capsulev1beta2.TenantResourceCommonStatus {
+					_, st := healthSource(obj)
+
+					return st
+				},
+			}
+			var opts processor.ProcessorOptions
+			patcher.bindCallbacks(&opts, scopedSnapshot, processor.Scope{Tenant: baseItem.Tenant, Namespace: baseItem.Namespace})
+			require.NotNil(t, opts.PublishStatus)
+			require.NoError(t, opts.PublishStatus(t.Context(), scopedBridge))
+
+			fresh := parent.DeepCopyObject().(client.Object)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(parent), fresh))
+			_, persisted := healthSource(fresh)
+
+			var names []string
+			for _, it := range persisted.ProcessedItems {
+				names = append(names, it.Name+":"+it.Origin)
+			}
+			require.Contains(t, names, "concurrent-full-target:1/template-0", "intermediate scoped bridge publication must merge additively without dropping concurrent inventory")
+			require.Contains(t, names, "migrating-target:0/generator-0-0")
+		})
+	}
+}

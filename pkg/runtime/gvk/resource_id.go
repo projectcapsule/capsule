@@ -6,6 +6,7 @@ package gvk
 import (
 	"fmt"
 
+	k8smeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -106,4 +107,30 @@ func (r ResourceID) FieldOwner(sep string) string {
 		r.Tenant, sep,
 		r.Origin, sep,
 	)
+}
+
+// PhysicalResourceKey identifies a Kubernetes object independently of its served
+// API version by resolving GroupResource and scope through mapper when available.
+func PhysicalResourceKey(mapper k8smeta.RESTMapper, ref ResourceID, clusterScoped bool) string {
+	objGVK := ref.GetGVK()
+	targetGroup := objGVK.Group
+	targetResource := objGVK.Kind
+
+	if mapper != nil && objGVK.Kind != "" {
+		if mapping, err := mapper.RESTMapping(objGVK.GroupKind(), objGVK.Version); err == nil && mapping != nil {
+			targetGroup = mapping.Resource.Group
+			targetResource = mapping.Resource.Resource
+
+			if mapping.Scope.Name() == k8smeta.RESTScopeNameRoot {
+				clusterScoped = true
+			}
+		}
+	}
+
+	ns := ref.GetNamespace()
+	if clusterScoped {
+		ns = ""
+	}
+
+	return targetGroup + "\x1f" + targetResource + "\x1f" + ns + "\x1f" + ref.GetName()
 }
