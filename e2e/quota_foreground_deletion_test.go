@@ -188,6 +188,38 @@ var _ = Describe("Quota foreground deletion", Label("ledger", "quota-deletion"),
 			}
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 
+		By("admitting a matching create after quota A's ledger is gone, before releasing its finalizer")
+		pod := MakePod(namespaces[0].Name, "after-deletion", nil, nil, "nginx:1.27.0", "", "")
+		EventuallyCreation(func() error {
+			_, err := actorA.CoreV1().Pods(namespaces[0].Name).Create(ctx, pod, metav1.CreateOptions{})
+			return err
+		}).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})).To(Succeed())
+
+		By("continuing to enforce tenant B's live quota")
+		EventuallyCreation(func() error {
+			pod := MakePod(namespaces[1].Name, "independent-two", nil, nil, "nginx:1.27.0", "", "")
+			_, err := actorB.CoreV1().Pods(namespaces[1].Name).Create(ctx, pod, metav1.CreateOptions{})
+			return err
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			pod := MakePod(namespaces[1].Name, "still-denied", nil, nil, "nginx:1.27.0", "", "")
+			_, err := actorB.CoreV1().Pods(namespaces[1].Name).Create(ctx, pod, metav1.CreateOptions{})
+			if err == nil {
+				StopTrying("tenant B's live quota allowed a third pod").Now()
+			}
+			expected := fmt.Sprintf("creating resource exceeds limit for %s %q", kind, quotas[1].GetName())
+			if kind == "GlobalResourceQuota" {
+				expected = fmt.Sprintf("resource exceeds GlobalResourceQuota %q", quotas[1].GetName())
+			}
+			g.Expect(err).To(MatchError(ContainSubstring(expected)))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespaces[1].Name, Name: "still-denied"}, &corev1.Pod{})).To(Satisfy(apierrors.IsNotFound))
+		Expect(actorA.CoreV1().Pods(namespaces[0].Name).Delete(ctx, "after-deletion", metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})).To(Succeed())
+		Eventually(func() error {
+			return k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Satisfy(apierrors.IsNotFound))
+
 		By("requesting reconciliation of the terminating quota")
 		Eventually(func() error {
 			current := newQuota(0)

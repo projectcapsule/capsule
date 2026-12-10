@@ -812,6 +812,10 @@ func (h *objectCalculationHandler) matchCustomQuotasFromItems(
 	out := make([]quota.MatchedQuota, 0)
 
 	for _, cq := range items {
+		if cq.DeletionTimestamp != nil {
+			continue
+		}
+
 		if !sourcesTargetKind(cq.Spec.Sources, req.Kind) {
 			continue
 		}
@@ -900,6 +904,10 @@ func (h *objectCalculationHandler) matchGlobalCustomQuotasFromItems(
 	out := make([]quota.MatchedQuota, 0)
 
 	for _, gcq := range items {
+		if gcq.DeletionTimestamp != nil {
+			continue
+		}
+
 		if !sourcesTargetKind(gcq.Spec.Sources, req.Kind) {
 			continue
 		}
