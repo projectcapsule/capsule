@@ -123,7 +123,7 @@ func addReplicationOwners(
 
 	for _, item := range replicationProcessedItems(parent) {
 		if gvk.PhysicalResourceKey(mapper, item.ResourceID, item.ClusterScoped) == targetKey && (item.Created || !item.LastApply.IsZero()) {
-			owners[prefix+"/"+item.FieldOwner("")] = struct{}{}
+			owners[item.FieldManager(prefix)] = struct{}{}
 		}
 	}
 

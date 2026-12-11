@@ -197,7 +197,7 @@ func (p *Processor) pruneProcessedItems(
 
 			key, _ := gvk.KeyFromUnstructured(obj)
 			key.Version = ""
-			departing[key] = append(departing[key], opts.FieldOwnerPrefix+"/"+item.FieldOwner(""))
+			departing[key] = append(departing[key], item.FieldManager(opts.FieldOwnerPrefix))
 		}
 
 		pending = append(pending, pendingPrune{item: item, obj: obj})
@@ -236,7 +236,7 @@ func (p *Processor) pruneProcessedItem(
 	itemErrors *int,
 ) bool {
 	if item.Policy != nil && item.Policy.ShouldOrphan() {
-		fieldOwner := opts.FieldOwnerPrefix + "/" + item.FieldOwner("")
+		fieldOwner := item.FieldManager(opts.FieldOwnerPrefix)
 
 		err := p.resourceManager().Orphan(ctx, c, obj, fieldOwner, opts.Owner, departing...)
 		if !failAndRecord(processed, itemErrors, item, "orphaning failed for item: ", err) {
@@ -252,7 +252,7 @@ func (p *Processor) pruneProcessedItem(
 
 	log.V(4).Info("pruning resources", "Kind", item.Kind, "Name", item.Name, "Namespace", item.Namespace)
 
-	fieldOwner := opts.FieldOwnerPrefix + "/" + item.FieldOwner("")
+	fieldOwner := item.FieldManager(opts.FieldOwnerPrefix)
 
 	_, err := p.Prune(ctx, c, obj, fieldOwner, &item, opts.Owner)
 	if failAndRecord(processed, itemErrors, item, "pruning failed for item: ", err) {
@@ -273,7 +273,7 @@ func (p *Processor) disownProcessedItem(
 	obj *unstructured.Unstructured,
 	itemErrors *int,
 ) {
-	fieldOwner := opts.FieldOwnerPrefix + "/" + item.FieldOwner("")
+	fieldOwner := item.FieldManager(opts.FieldOwnerPrefix)
 
 	err := p.resourceManager().Disown(ctx, c, obj, fieldOwner, opts.Owner)
 	if err != nil {
@@ -380,7 +380,7 @@ func (p *Processor) applyAccumulatorObject(
 	healthApplied *bool,
 	healthTargets appliedHealthTargets,
 ) bool {
-	fieldOwner := opts.FieldOwnerPrefix + "/" + item.Resource.FieldOwner("")
+	fieldOwner := item.Resource.FieldManager(opts.FieldOwnerPrefix)
 
 	terminating, namespace, err := p.isNamespaceTerminatingForObject(ctx, obj.Object, terminatingNamespaces)
 	if err != nil {
@@ -1171,7 +1171,7 @@ func (p *Processor) isOldGeneratorLive(
 ) bool {
 	if liveByTarget != nil {
 		if mgrs, inspected := liveByTarget[p.canonicalTargetKey(item)]; inspected {
-			_, owns := mgrs[fieldOwnerPrefix+"/"+item.FieldOwner("")]
+			_, owns := mgrs[item.FieldManager(fieldOwnerPrefix)]
 
 			return owns
 		}
@@ -1336,8 +1336,8 @@ func (p *Processor) collectGeneratorMigrationPlans(
 				continue
 			}
 
-			oldOwner := fieldOwnerPrefix + "/" + oldItem.FieldOwner("")
-			newOwner := fieldOwnerPrefix + "/" + dst.Resource.FieldOwner("")
+			oldOwner := oldItem.FieldManager(fieldOwnerPrefix)
+			newOwner := dst.Resource.FieldManager(fieldOwnerPrefix)
 
 			plans = append(plans, generatorMigrationPlan{
 				idx:         oldEntry.idx,
@@ -1670,7 +1670,7 @@ func (p *Processor) filterUnappliedBridgeItemsWithLive(
 		}
 
 		if mgrs, inspected := liveByTarget[p.canonicalTargetKey(item)]; inspected && len(mgrs) > 0 {
-			if _, owns := mgrs[fieldOwnerPrefix+"/"+item.FieldOwner("")]; owns {
+			if _, owns := mgrs[item.FieldManager(fieldOwnerPrefix)]; owns {
 				st.hasLive = true
 			}
 		}
@@ -1727,7 +1727,7 @@ func (p *Processor) dropUnappliedBridgeItem(
 		return false
 	}
 
-	owner := fieldOwnerPrefix + "/" + item.FieldOwner("")
+	owner := item.FieldManager(fieldOwnerPrefix)
 	_, owns := mgrs[owner]
 
 	return !owns
@@ -1787,7 +1787,7 @@ func (p *Processor) deduplicateAliasedGeneratorItems(
 
 		ak := aliasKey{
 			targetKey: p.canonicalTargetKey(item),
-			owner:     fieldOwnerPrefix + "/" + item.FieldOwner(""),
+			owner:     item.FieldManager(fieldOwnerPrefix),
 		}
 
 		prevIdx, exists := seen[ak]
