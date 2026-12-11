@@ -287,7 +287,7 @@ func replicationTargetProtection(parent, target client.Object, targetKey string)
 		items = parent.Status.ProcessedItems
 	}
 
-	prefix := meta.ReplicationFieldOwnerPrefix(parent.GetName(), parent.GetNamespace()) + "/"
+	prefix := meta.ReplicationFieldOwnerPrefix(parent.GetName(), parent.GetNamespace())
 
 	for _, item := range items {
 		ref := item.ResourceID
@@ -295,7 +295,7 @@ func replicationTargetProtection(parent, target client.Object, targetKey string)
 			ref.Namespace = ""
 		}
 
-		owner := prefix + item.FieldOwner("")
+		owner := item.FieldManager(prefix)
 
 		if (!item.Created && item.LastApply.IsZero()) || ref.GetGVKKey("") != targetKey || !slices.ContainsFunc(target.GetManagedFields(), func(field metav1.ManagedFieldsEntry) bool { return field.Manager == owner }) {
 			continue

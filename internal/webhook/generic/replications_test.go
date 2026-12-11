@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -27,12 +28,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
+	mockclient "github.com/projectcapsule/capsule/internal/mocks/client"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/processor"
 	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
 	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
 	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
 	"github.com/projectcapsule/capsule/pkg/runtime/indexers/tenantresource"
+	"github.com/projectcapsule/capsule/pkg/runtime/ssa"
 )
 
 func TestReplicationPolicyAdmission(t *testing.T) {
@@ -84,12 +87,16 @@ func BenchmarkReplicationPolicyAdmission(b *testing.B) {
 }
 
 // The fake client verifies indexed query semantics, not production cache latency.
-func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants int) (client.Client, admission.Request) {
+func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants int, targetNamespaces ...string) (client.Client, admission.Request) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	if err := capsulev1beta2.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
+	}
+	targetNamespace := "tenant-a"
+	if len(targetNamespaces) > 0 {
+		targetNamespace = targetNamespaces[0]
 	}
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithReturnManagedFields()
 	for _, obj := range []client.Object{&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}} {
@@ -99,7 +106,7 @@ func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants i
 		builder.WithIndex(obj, owner.Field(), owner.Func())
 	}
 	for i := range tenants {
-		namespace := "tenant-a"
+		namespace := targetNamespace
 		if i > 0 {
 			namespace = fmt.Sprintf("other-tenant-%d", i)
 		}
@@ -113,14 +120,14 @@ func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants i
 			builder.WithObjects(&capsulev1beta2.TenantResource{Name: "parent", Namespace: namespace, Status: capsulev1beta2.TenantResourceStatus{TenantResourceCommonStatus: status}})
 		}
 	}
-	parentName, parentNamespace := "parent", "tenant-a"
+	parentName, parentNamespace := "parent", targetNamespace
 	if global {
-		parentName, parentNamespace = "tenant-a", ""
+		parentName, parentNamespace = targetNamespace, ""
 	}
-	owner := meta.ReplicationFieldOwnerPrefix(parentName, parentNamespace) + "/tenant-a/tenant-a/0/raw-0/"
-	raw, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "item", "namespace": "tenant-a", "managedFields": []metav1.ManagedFieldsEntry{{Manager: owner}}}})
+	owner := (gvk.ResourceID{Namespace: targetNamespace, Tenant: targetNamespace, Origin: "0/raw-0"}).FieldManager(meta.ReplicationFieldOwnerPrefix(parentName, parentNamespace))
+	raw, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "item", "namespace": targetNamespace, "managedFields": []metav1.ManagedFieldsEntry{{Manager: owner}}}})
 	require.NoError(t, err)
-	return builder.Build(), admission.Request{OldObject: runtime.RawExtension{Raw: raw}, Object: runtime.RawExtension{Raw: raw}, Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Name: "item", Namespace: "tenant-a", UserInfo: authenticationv1.UserInfo{Username: "tenant-owner"}}
+	return builder.Build(), admission.Request{OldObject: runtime.RawExtension{Raw: raw}, Object: runtime.RawExtension{Raw: raw}, Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Name: "item", Namespace: targetNamespace, UserInfo: authenticationv1.UserInfo{Username: "tenant-owner"}}
 }
 
 func TestReplicationProtectionWithoutIndexedParent(t *testing.T) {
@@ -598,5 +605,641 @@ func TestReplicationRecreatedProtectedTarget(t *testing.T) {
 			require.NotNil(t, response, "a forged new field manager must not restore the former identity's authority")
 			require.EqualValues(t, 403, response.Result.Code)
 		})
+	}
+}
+
+func TestGeneratorOriginMigrationPreservesProtectedAdmissionAndScopedReconcile(t *testing.T) {
+	for _, scoped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoped=%t", scoped), func(t *testing.T) {
+			_, req := replicationAdmissionFixture(t, true, true, 1)
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+			seedParent := &capsulev1beta2.GlobalTenantResource{
+				ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", UID: "gtr-tenant-a"},
+				Status: capsulev1beta2.GlobalTenantResourceStatus{
+					TenantResourceCommonStatus: capsulev1beta2.TenantResourceCommonStatus{
+						ServiceAccount: &meta.NamespacedRFC1123ObjectReferenceWithNamespace{Name: "runner", Namespace: "tenant-a"},
+					},
+				},
+			}
+			builder := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(seedParent).
+				WithStatusSubresource(&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}).
+				WithReturnManagedFields()
+			for _, obj := range []client.Object{&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}} {
+				index := tenantresource.ProtectedItems{Obj: obj}
+				builder.WithIndex(obj, index.Field(), index.Func())
+				owner := tenantresource.FieldOwner{Obj: obj}
+				builder.WithIndex(obj, owner.Field(), owner.Func())
+			}
+			c := builder.Build()
+			parent := &capsulev1beta2.GlobalTenantResource{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: "tenant-a"}, parent))
+			require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}))
+
+			prefix := meta.ReplicationFieldOwnerPrefix(parent.Name, "")
+			legacyID := gvk.ResourceID{
+				TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+					TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+					Origin:           "0/generator-0-2",
+				},
+				Version:   "v1",
+				Kind:      "ConfigMap",
+				Namespace: "tenant-a",
+				Name:      "item",
+			}
+			legacyOwner := prefix + "/" + legacyID.FieldOwner("")
+
+			now := metav1.Now()
+			statusPolicy := &apiruntime.ResourceTemplatePolicy{
+				Creation: apiruntime.ResourceCreationPolicyOwner,
+				Protect:  new(true),
+			}
+			repPolicy := &apiruntime.ResourceReplicationPolicy{
+				Creation: apiruntime.ResourceCreationPolicyOwner,
+				Deletion: apiruntime.ResourceDeletionPolicyRemove,
+				Protect:  new(true),
+			}
+			parent.Status.ProcessedItems = meta.ProcessedItems{{
+				ResourceID: legacyID,
+				ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+					Type:      meta.ReadyCondition,
+					Status:    metav1.ConditionTrue,
+					Created:   true,
+					LastApply: now,
+					Policy:    statusPolicy,
+				},
+			}}
+			require.NoError(t, c.Status().Update(t.Context(), parent))
+
+			desired := &corev1.ConfigMap{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "item"},
+				Data:       map[string]string{"val": "initial"},
+			}
+			require.NoError(t, c.Patch(t.Context(), desired, client.Apply, client.FieldOwner(legacyOwner)))
+			require.NoError(t, c.Patch(
+				t.Context(),
+				desired,
+				client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"projectcapsule.dev/created-by":"replications","projectcapsule.dev/managed-by":"replications","protection.projectcapsule.dev/replications":"true"}}}`)),
+				client.FieldOwner(meta.ResourceControllerFieldOwnerPrefix()),
+			))
+
+			req.UserInfo.Username = "system:serviceaccount:tenant-a:runner"
+			handler := ReplicaHandler().OnUpdate(c, c, admission.NewDecoder(c.Scheme()), nil)
+			admitted := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				Patch: func(ctx context.Context, underlying client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					old := &unstructured.Unstructured{}
+					old.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+					if err := underlying.Get(ctx, client.ObjectKeyFromObject(obj), old); err != nil {
+						return err
+					}
+					var err error
+					req.OldObject.Raw, err = json.Marshal(old)
+					if err != nil {
+						return err
+					}
+					preview := fake.NewClientBuilder().WithScheme(c.Scheme()).WithReturnManagedFields().WithObjects(old).Build()
+					next := obj.DeepCopyObject().(client.Object)
+					if err := preview.Patch(ctx, next, patch, opts...); err != nil {
+						return err
+					}
+					req.Object.Raw, err = json.Marshal(next)
+					if err != nil {
+						return err
+					}
+					if response := handler(ctx, req); response != nil && !response.Allowed {
+						return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New(response.Result.Message))
+					}
+					return underlying.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			mapper := k8smeta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+			mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), k8smeta.RESTScopeNamespace)
+			p := processor.Processor{
+				GatherClient:      c,
+				Mapper:            mapper,
+				ReplicationOwners: ssa.NewReplicationOwnerResolver(c, c),
+			}
+
+			newID := gvk.ResourceID{
+				TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+					TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+					Origin:           "0/generator-0-0",
+				},
+				Version:   "v1",
+				Kind:      "ConfigMap",
+				Namespace: "tenant-a",
+				Name:      "item",
+			}
+			updatedObj := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"namespace": "tenant-a", "name": "item"},
+				"data":       map[string]any{"val": "updated-via-impersonation"},
+			}}
+			acc := processor.Accumulator{}
+			processor.AccumulatorAdd(acc, newID, processor.AccumulatorObject{
+				Origin: newID.TenantResourceIDWithOrigin,
+				Object: updatedObj,
+				Policy: repPolicy,
+			})
+			opts := processor.ProcessorOptions{
+				FieldOwnerPrefix: prefix,
+				Prune:            true,
+				Force:            false,
+				PublishStatus: func(ctx context.Context, bridge meta.ProcessedItems) error {
+					latest := &capsulev1beta2.GlobalTenantResource{}
+					if err := c.Get(ctx, client.ObjectKeyFromObject(parent), latest); err != nil {
+						return err
+					}
+					if scoped {
+						latest.Status.ProcessedItems.ReplaceScope("tenant-a", "tenant-a", bridge)
+					} else {
+						latest.Status.ProcessedItems = append(meta.ProcessedItems(nil), bridge...)
+					}
+					return c.Status().Update(ctx, latest)
+				},
+			}
+
+			if scoped {
+				scopedItems, err := p.ReconcileNamespace(t.Context(), logr.Discard(), admitted, parent.Status.ProcessedItems, acc, opts, processor.Scope{Tenant: "tenant-a", Namespace: "tenant-a"})
+				require.NoError(t, err)
+				require.Len(t, scopedItems, 1)
+				require.Equal(t, "0/generator-0-0", scopedItems[0].Origin)
+			} else {
+				items := append(meta.ProcessedItems(nil), parent.Status.ProcessedItems...)
+				require.NoError(t, p.Reconcile(t.Context(), logr.Discard(), admitted, &items, acc, opts))
+				require.Len(t, items, 1)
+				require.Equal(t, "0/generator-0-0", items[0].Origin)
+			}
+
+			actual := &corev1.ConfigMap{}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "tenant-a", Name: "item"}, actual))
+			require.Equal(t, "updated-via-impersonation", actual.Data["val"])
+		})
+	}
+}
+
+func TestOverlappingSharedTargetMigrationPreservesMixedProtectionSnapshotDuringBridge(t *testing.T) {
+	_, req := replicationAdmissionFixture(t, true, true, 1)
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+
+	seedParent := &capsulev1beta2.GlobalTenantResource{
+		ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", UID: "gtr-tenant-a"},
+		Status: capsulev1beta2.GlobalTenantResourceStatus{
+			TenantResourceCommonStatus: capsulev1beta2.TenantResourceCommonStatus{
+				ServiceAccount: &meta.NamespacedRFC1123ObjectReferenceWithNamespace{Name: "runner", Namespace: "tenant-a"},
+			},
+		},
+	}
+	builder := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(seedParent).
+		WithStatusSubresource(&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}).
+		WithReturnManagedFields()
+	for _, obj := range []client.Object{&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}} {
+		index := tenantresource.ProtectedItems{Obj: obj}
+		builder.WithIndex(obj, index.Field(), index.Func())
+		owner := tenantresource.FieldOwner{Obj: obj}
+		builder.WithIndex(obj, owner.Field(), owner.Func())
+	}
+	c := builder.Build()
+	parent := &capsulev1beta2.GlobalTenantResource{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: "tenant-a"}, parent))
+	require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}))
+
+	prefix := meta.ReplicationFieldOwnerPrefix(parent.Name, "")
+	legacyID1 := gvk.ResourceID{
+		TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+			TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+			Origin:           "0/generator-0-1",
+		},
+		Version: "v1", Kind: "ConfigMap", Namespace: "tenant-a", Name: "shared-item",
+	}
+	legacyID2 := gvk.ResourceID{
+		TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+			TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+			Origin:           "0/generator-0-2",
+		},
+		Version: "v1", Kind: "ConfigMap", Namespace: "tenant-a", Name: "shared-item",
+	}
+	owner1 := prefix + "/" + legacyID1.FieldOwner("")
+	owner2 := prefix + "/" + legacyID2.FieldOwner("")
+
+	now := metav1.Now()
+	protectedPolicy := &apiruntime.ResourceTemplatePolicy{Creation: apiruntime.ResourceCreationPolicyOwner, Protect: new(true)}
+	unprotectedPolicy := &apiruntime.ResourceTemplatePolicy{Creation: apiruntime.ResourceCreationPolicyOwner, Protect: new(false)}
+	repPolicy := &apiruntime.ResourceReplicationPolicy{Creation: apiruntime.ResourceCreationPolicyOwner, Deletion: apiruntime.ResourceDeletionPolicyRemove, Protect: new(true)}
+
+	// Re-index parent by updating Status + Metadata so fake client's ProtectedItems field indexer registers protected shared-item.
+	parent.Status.ProcessedItems = meta.ProcessedItems{
+		{ResourceID: legacyID1, ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{Type: meta.ReadyCondition, Status: metav1.ConditionTrue, Created: true, LastApply: now, Policy: protectedPolicy}},
+		{ResourceID: legacyID2, ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{Type: meta.ReadyCondition, Status: metav1.ConditionTrue, Created: true, LastApply: now, Policy: unprotectedPolicy}},
+	}
+	require.NoError(t, c.Status().Update(t.Context(), parent))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(parent), parent))
+
+	desired1 := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "shared-item"}, Data: map[string]string{"k1": "v1"}}
+	desired2 := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "shared-item"}, Data: map[string]string{"k2": "v2"}}
+	require.NoError(t, c.Patch(t.Context(), desired1, client.Apply, client.FieldOwner(owner1)))
+	require.NoError(t, c.Patch(t.Context(), desired2, client.Apply, client.FieldOwner(owner2)))
+	require.NoError(t, c.Patch(
+		t.Context(),
+		desired1,
+		client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"projectcapsule.dev/created-by":"replications","projectcapsule.dev/managed-by":"replications","protection.projectcapsule.dev/replications":"true"}}}`)),
+		client.FieldOwner(meta.ResourceControllerFieldOwnerPrefix()),
+	))
+
+	req.UserInfo.Username = "system:serviceaccount:tenant-a:runner"
+	handler := ReplicaHandler().OnUpdate(c, c, admission.NewDecoder(c.Scheme()), nil)
+	admitted := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, underlying client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			old := &unstructured.Unstructured{}
+			old.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+			if err := underlying.Get(ctx, client.ObjectKeyFromObject(obj), old); err != nil {
+				return err
+			}
+			var err error
+			req.OldObject.Raw, err = json.Marshal(old)
+			if err != nil {
+				return err
+			}
+			preview := fake.NewClientBuilder().WithScheme(c.Scheme()).WithReturnManagedFields().WithObjects(old).Build()
+			next := obj.DeepCopyObject().(client.Object)
+			if err := preview.Patch(ctx, next, patch, opts...); err != nil {
+				return err
+			}
+			req.Object.Raw, err = json.Marshal(next)
+			if err != nil {
+				return err
+			}
+			req.Name = obj.GetName()
+			req.Namespace = obj.GetNamespace()
+			if response := handler(ctx, req); response != nil && !response.Allowed {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New(response.Result.Message))
+			}
+			return underlying.Patch(ctx, obj, patch, opts...)
+		},
+	})
+
+	mapper := k8smeta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), k8smeta.RESTScopeNamespace)
+	p := processor.Processor{GatherClient: c, Mapper: mapper, ReplicationOwners: ssa.NewReplicationOwnerResolver(c, c)}
+
+	newID0 := gvk.ResourceID{TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"}, Origin: "0/generator-0-0"}, Version: "v1", Kind: "ConfigMap", Namespace: "tenant-a", Name: "shared-item"}
+	newID1 := gvk.ResourceID{TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"}, Origin: "0/generator-0-1"}, Version: "v1", Kind: "ConfigMap", Namespace: "tenant-a", Name: "shared-item"}
+
+	acc := processor.Accumulator{}
+	processor.AccumulatorAdd(acc, newID0, processor.AccumulatorObject{Origin: newID0.TenantResourceIDWithOrigin, Object: &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "tenant-a", "name": "shared-item"}, "data": map[string]any{"k1": "v1-migrated"}}}, Policy: repPolicy})
+	processor.AccumulatorAdd(acc, newID1, processor.AccumulatorObject{Origin: newID1.TenantResourceIDWithOrigin, Object: &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "tenant-a", "name": "shared-item"}, "data": map[string]any{"k2": "v2-migrated"}}}, Policy: repPolicy})
+
+	opts := processor.ProcessorOptions{
+		FieldOwnerPrefix: prefix,
+		Prune:            true,
+		Force:            false,
+		PublishStatus: func(ctx context.Context, bridge meta.ProcessedItems) error {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(parent), latest); err != nil {
+				return err
+			}
+			latest.Status.ProcessedItems.UpdateItems(bridge)
+			return c.Status().Update(ctx, latest)
+		},
+	}
+
+	items := append(meta.ProcessedItems(nil), parent.Status.ProcessedItems...)
+	require.NoError(t, p.Reconcile(t.Context(), logr.Discard(), admitted, &items, acc, opts))
+	require.Len(t, items, 2)
+}
+
+func TestReplicationProtectedAdoptedTargetRecoversLostAppliedEvidenceUnderImpersonation(t *testing.T) {
+	_, req := replicationAdmissionFixture(t, true, true, 1)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+
+	seedParent := &capsulev1beta2.GlobalTenantResource{
+		ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", UID: "gtr-adopted-recover-uid"},
+		Status: capsulev1beta2.GlobalTenantResourceStatus{
+			TenantResourceCommonStatus: capsulev1beta2.TenantResourceCommonStatus{
+				ServiceAccount: &meta.NamespacedRFC1123ObjectReferenceWithNamespace{Name: "runner", Namespace: "tenant-a"},
+			},
+		},
+	}
+	builder := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(seedParent).
+		WithStatusSubresource(&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}).
+		WithReturnManagedFields()
+	for _, obj := range []client.Object{&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}} {
+		index := tenantresource.ProtectedItems{Obj: obj}
+		builder.WithIndex(obj, index.Field(), index.Func())
+		owner := tenantresource.FieldOwner{Obj: obj}
+		builder.WithIndex(obj, owner.Field(), owner.Func())
+	}
+	c := builder.Build()
+	parent := &capsulev1beta2.GlobalTenantResource{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Name: "tenant-a"}, parent))
+	require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}))
+
+	prefix := meta.ReplicationFieldOwnerPrefix(parent.Name, "")
+	legacyID := gvk.ResourceID{
+		TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+			TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+			Origin:           "0/generator-0-1",
+		},
+		Version: "v1", Kind: "ConfigMap", Namespace: "tenant-a", Name: "adopted-protected-item",
+	}
+	newID := gvk.ResourceID{
+		TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+			TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+			Origin:           "0/generator-0-0",
+		},
+		Version: "v1", Kind: "ConfigMap", Namespace: "tenant-a", Name: "adopted-protected-item",
+	}
+	oldOwner := prefix + "/" + legacyID.FieldOwner("")
+	newOwner := prefix + "/" + newID.FieldOwner("")
+
+	// Pre-existing adopted target (no created-by=replications label!) already protected on live API server
+	// under oldOwner before controller crashed prior to status publication (Created=false, zero LastApply, nil Policy).
+	existing := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "adopted-protected-item"},
+		Data:       map[string]string{"foreign": "keep", "managed": "v1"},
+	}
+	require.NoError(t, c.Patch(t.Context(), existing, client.Apply, client.FieldOwner("foreign-user")))
+	adoptedPatch := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "adopted-protected-item"},
+		Data:       map[string]string{"managed": "v1"},
+	}
+	require.NoError(t, c.Patch(t.Context(), adoptedPatch, client.Apply, client.ForceOwnership, client.FieldOwner(oldOwner)))
+	require.NoError(t, c.Patch(
+		t.Context(),
+		adoptedPatch,
+		client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"projectcapsule.dev/managed-by":"replications","protection.projectcapsule.dev/replications":"true"}}}`)),
+		client.FieldOwner(meta.ResourceControllerFieldOwnerPrefix()),
+	))
+
+	parent.Status.ProcessedItems = meta.ProcessedItems{
+		{
+			ResourceID: legacyID,
+			ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+				Type:    meta.ReadyCondition,
+				Status:  metav1.ConditionFalse,
+				Created: false,
+			},
+		},
+	}
+	require.NoError(t, c.Status().Update(t.Context(), parent))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(parent), parent))
+
+	req.UserInfo.Username = "system:serviceaccount:tenant-a:runner"
+	handler := ReplicaHandler().OnUpdate(c, c, admission.NewDecoder(c.Scheme()), nil)
+	admitted := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, underlying client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			old := &unstructured.Unstructured{}
+			old.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+			if err := underlying.Get(ctx, client.ObjectKeyFromObject(obj), old); err != nil {
+				return err
+			}
+			var err error
+			req.OldObject.Raw, err = json.Marshal(old)
+			if err != nil {
+				return err
+			}
+			preview := fake.NewClientBuilder().WithScheme(c.Scheme()).WithReturnManagedFields().WithObjects(old).Build()
+			next := obj.DeepCopyObject().(client.Object)
+			if err := preview.Patch(ctx, next, patch, opts...); err != nil {
+				return err
+			}
+			req.Object.Raw, err = json.Marshal(next)
+			if err != nil {
+				return err
+			}
+			req.Name = obj.GetName()
+			req.Namespace = obj.GetNamespace()
+			if response := handler(ctx, req); response != nil && !response.Allowed {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New(response.Result.Message))
+			}
+			return underlying.Patch(ctx, obj, patch, opts...)
+		},
+	})
+
+	mapper := k8smeta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), k8smeta.RESTScopeNamespace)
+	p := processor.Processor{GatherClient: c, Mapper: mapper, ReplicationOwners: ssa.NewReplicationOwnerResolver(c, c)}
+
+	repPolicy := &apiruntime.ResourceReplicationPolicy{
+		Creation: apiruntime.ResourceCreationPolicyMerge,
+		Deletion: apiruntime.ResourceDeletionPolicyOrphan,
+		Protect:  new(true),
+		Force:    true,
+	}
+	acc := processor.Accumulator{}
+	processor.AccumulatorAdd(acc, newID, processor.AccumulatorObject{
+		Origin: newID.TenantResourceIDWithOrigin,
+		Object: &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata":   map[string]any{"namespace": "tenant-a", "name": "adopted-protected-item"},
+			"data":       map[string]any{"managed": "v2"},
+		}},
+		Policy: repPolicy,
+	})
+
+	opts := processor.ProcessorOptions{
+		FieldOwnerPrefix: prefix,
+		Prune:            true,
+		Adopt:            true,
+		Force:            true,
+		PublishStatus: func(ctx context.Context, bridge meta.ProcessedItems) error {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(parent), latest); err != nil {
+				return err
+			}
+			latest.Status.ProcessedItems.UpdateItems(bridge)
+			return c.Status().Update(ctx, latest)
+		},
+		ReadStatus: func(ctx context.Context) (meta.ProcessedItems, error) {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(parent), latest); err != nil {
+				return nil, err
+			}
+			return append(meta.ProcessedItems(nil), latest.Status.ProcessedItems...), nil
+		},
+	}
+
+	items := append(meta.ProcessedItems(nil), parent.Status.ProcessedItems...)
+	require.NoError(t, p.Reconcile(t.Context(), logr.Discard(), admitted, &items, acc, opts))
+	require.Len(t, items, 1)
+	require.False(t, items[0].Created, "adopted target must remain Created=false after recovery")
+	require.False(t, items[0].LastApply.IsZero(), "LastApply evidence must be recovered")
+	require.NotNil(t, items[0].Policy)
+	require.True(t, items[0].Policy.IsProtected())
+
+	actual := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "tenant-a", Name: "adopted-protected-item"}, actual))
+	require.Equal(t, "keep", actual.Data["foreign"], "foreign adopted fields must remain untouched")
+	require.Equal(t, "v2", actual.Data["managed"])
+
+	var mgrs []string
+	for _, mf := range actual.ManagedFields {
+		mgrs = append(mgrs, mf.Manager)
+	}
+	require.Contains(t, mgrs, newOwner)
+	require.NotContains(t, mgrs, oldOwner)
+
+	// Part 2: Protected-to-unprotected recovery — live object still carries
+	// protection.projectcapsule.dev/replications=true under oldOwner, status has
+	// nil Policy and zero LastApply, and desired policy sets Protect=false.
+	unprotectName := "adopted-unprotect-item"
+	legacyUnprotectID := gvk.ResourceID{
+		TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+			TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+			Origin:           "0/generator-0-1",
+		},
+		Version: "v1", Kind: "ConfigMap", Namespace: "tenant-a", Name: unprotectName,
+	}
+	newUnprotectID := gvk.ResourceID{
+		TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+			TenantResourceID: gvk.TenantResourceID{Tenant: "tenant-a"},
+			Origin:           "0/generator-0-0",
+		},
+		Version: "v1", Kind: "ConfigMap", Namespace: "tenant-a", Name: unprotectName,
+	}
+	oldUnprotectOwner := prefix + "/" + legacyUnprotectID.FieldOwner("")
+	newUnprotectOwner := prefix + "/" + newUnprotectID.FieldOwner("")
+
+	seedUnprotect := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: unprotectName},
+		Data:       map[string]string{"foreign": "keep", "managed": "v1"},
+	}
+	require.NoError(t, c.Patch(t.Context(), seedUnprotect, client.Apply, client.FieldOwner("foreign-user")))
+	adoptedUnprotect := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: unprotectName},
+		Data:       map[string]string{"managed": "v1"},
+	}
+	require.NoError(t, c.Patch(t.Context(), adoptedUnprotect, client.Apply, client.ForceOwnership, client.FieldOwner(oldUnprotectOwner)))
+	require.NoError(t, c.Patch(
+		t.Context(),
+		adoptedUnprotect,
+		client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"projectcapsule.dev/managed-by":"replications","protection.projectcapsule.dev/replications":"true"}}}`)),
+		client.FieldOwner(meta.ResourceControllerFieldOwnerPrefix()),
+	))
+
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(parent), parent))
+	parent.Status.ProcessedItems = meta.ProcessedItems{
+		{
+			ResourceID: legacyUnprotectID,
+			ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+				Type:    meta.ReadyCondition,
+				Status:  metav1.ConditionFalse,
+				Created: false,
+			},
+		},
+	}
+	require.NoError(t, c.Status().Update(t.Context(), parent))
+
+	unprotectPolicy := &apiruntime.ResourceReplicationPolicy{
+		Creation: apiruntime.ResourceCreationPolicyMerge,
+		Deletion: apiruntime.ResourceDeletionPolicyOrphan,
+		Protect:  new(false),
+		Force:    true,
+	}
+	accUnprotect := processor.Accumulator{}
+	processor.AccumulatorAdd(accUnprotect, newUnprotectID, processor.AccumulatorObject{
+		Origin: newUnprotectID.TenantResourceIDWithOrigin,
+		Object: &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata":   map[string]any{"namespace": "tenant-a", "name": unprotectName},
+			"data":       map[string]any{"managed": "v2"},
+		}},
+		Policy: unprotectPolicy,
+	})
+
+	itemsUnprotect := append(meta.ProcessedItems(nil), parent.Status.ProcessedItems...)
+	require.NoError(t, p.Reconcile(t.Context(), logr.Discard(), admitted, &itemsUnprotect, accUnprotect, opts))
+	require.Len(t, itemsUnprotect, 1)
+	require.False(t, itemsUnprotect[0].Created, "adopted target must remain Created=false after protected-to-unprotected recovery")
+	require.NotNil(t, itemsUnprotect[0].Policy)
+	require.False(t, itemsUnprotect[0].Policy.IsProtected(), "final status policy must reflect Protect=false after apply completes")
+
+	actualUnprotect := &corev1.ConfigMap{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "tenant-a", Name: unprotectName}, actualUnprotect))
+	require.Equal(t, "keep", actualUnprotect.Data["foreign"])
+	require.Equal(t, "v2", actualUnprotect.Data["managed"])
+	require.NotEqual(t, "true", actualUnprotect.Labels["protection.projectcapsule.dev/replications"], "protection label must be removed after apply")
+
+	var mgrsUnprotect []string
+	for _, mf := range actualUnprotect.ManagedFields {
+		mgrsUnprotect = append(mgrsUnprotect, mf.Manager)
+	}
+	require.Contains(t, mgrsUnprotect, newUnprotectOwner)
+	require.NotContains(t, mgrsUnprotect, oldUnprotectOwner)
+}
+
+func TestReplicationProtectionUsesBoundedManager(t *testing.T) {
+	for _, state := range []string{"protected", "unprotected", "foreign tenant", "never applied"} {
+		t.Run(state, func(t *testing.T) {
+			target := &unstructured.Unstructured{}
+			target.SetAPIVersion("v1")
+			target.SetKind("ConfigMap")
+			target.SetName("bounded")
+			target.SetNamespace(strings.Repeat("n", 63))
+			id := gvk.NewResourceID(target, strings.Repeat("t", 63), "0/raw-0")
+			item := meta.ObjectReferenceStatus{ResourceID: id, LastApply: metav1.Now(), Policy: &apiruntime.ResourceTemplatePolicy{Protect: new(state != "unprotected")}}
+			if state == "never applied" {
+				item.LastApply = metav1.Time{}
+			}
+			parent := &capsulev1beta2.GlobalTenantResource{Name: "bounded-parent", Status: capsulev1beta2.GlobalTenantResourceStatus{ProcessedItems: meta.ProcessedItems{item}}}
+			prefix := meta.ReplicationFieldOwnerPrefix(parent.Name, "")
+			if state == "foreign tenant" {
+				id.Tenant = strings.Repeat("t", 62) + "b"
+			}
+			target.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: id.FieldManager(prefix)}})
+			matched, protected := replicationTargetProtection(parent, target, id.GetGVKKey(""))
+			require.Equal(t, state == "protected" || state == "unprotected", matched)
+			require.Equal(t, state == "protected", protected)
+		})
+	}
+}
+
+func BenchmarkReplicationBoundedManagerAdmission(b *testing.B) {
+	for _, length := range []int{10, 63} {
+		for _, global := range []bool{false, true} {
+			for _, tenants := range []int{1, 100} {
+				for _, state := range []string{"allow", "deny", "skip"} {
+					b.Run(fmt.Sprintf("namespace-length=%d/global=%t/tenants=%d/%s", length, global, tenants, state), func(b *testing.B) {
+						namespace := strings.Repeat("n", length)
+						base, req := replicationAdmissionFixture(b, global, state != "skip", tenants, namespace)
+						calls := &mockclient.CallCounter{}
+						c := interceptor.NewClient(base.(client.WithWatch), calls.Interceptors())
+						if state == "allow" {
+							req.UserInfo.Username = "system:serviceaccount:" + namespace + ":runner"
+						}
+						h := ReplicaHandler().OnUpdate(c, c, admission.NewDecoder(c.Scheme()), nil)
+						b.ReportAllocs()
+						for b.Loop() {
+							response := h(b.Context(), req)
+							if (response != nil) != (state == "deny") {
+								b.Fatalf("unexpected decision: %#v", response)
+							}
+						}
+						calls.Report(b)
+					})
+				}
+			}
+		}
 	}
 }

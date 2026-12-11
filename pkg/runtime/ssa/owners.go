@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	k8smeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -27,9 +28,21 @@ type ReplicationOwnerResolver func(context.Context, *unstructured.Unstructured, 
 // on an existing parent. Read current status directly; cache status is only a
 // candidate source and must not decide whether protection can be removed.
 // Neither reader is the impersonated client used to apply the target.
-func NewReplicationOwnerResolver(indexed, reader client.Reader) ReplicationOwnerResolver {
+func NewReplicationOwnerResolver(indexed, reader client.Reader, mappers ...k8smeta.RESTMapper) ReplicationOwnerResolver {
+	var mapper k8smeta.RESTMapper
+	if len(mappers) > 0 {
+		mapper = mappers[0]
+	}
+
+	if mapper == nil {
+		if withMapper, ok := indexed.(interface{ RESTMapper() k8smeta.RESTMapper }); ok {
+			mapper = withMapper.RESTMapper()
+		}
+	}
+
 	return func(ctx context.Context, target *unstructured.Unstructured, departing string) (map[string]struct{}, error) {
-		key := gvk.NewResourceID(target, "", "").GetGVKKey("")
+		targetID := gvk.NewResourceID(target, "", "")
+		key := gvk.PhysicalResourceKey(mapper, targetID, target.GetNamespace() == "")
 		owners := map[string]struct{}{}
 
 		for prefix := range ReplicationOwnerPrefixes(target, departing) {
@@ -39,7 +52,7 @@ func NewReplicationOwnerResolver(indexed, reader client.Reader) ReplicationOwner
 			}
 
 			for _, parent := range parents {
-				if err := addReplicationOwners(ctx, reader, parent, key, owners); err != nil {
+				if err := addReplicationOwners(ctx, reader, mapper, parent, key, owners); err != nil {
 					return nil, err
 				}
 			}
@@ -88,7 +101,14 @@ func ReplicationOwnerCandidates(ctx context.Context, indexed client.Reader, pref
 	return parents, nil
 }
 
-func addReplicationOwners(ctx context.Context, reader client.Reader, parent client.Object, targetKey string, owners map[string]struct{}) error {
+func addReplicationOwners(
+	ctx context.Context,
+	reader client.Reader,
+	mapper k8smeta.RESTMapper,
+	parent client.Object,
+	targetKey string,
+	owners map[string]struct{},
+) error {
 	uid := parent.GetUID()
 
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(parent), parent); err != nil {
@@ -102,13 +122,8 @@ func addReplicationOwners(ctx context.Context, reader client.Reader, parent clie
 	prefix := meta.ReplicationFieldOwnerPrefix(parent.GetName(), parent.GetNamespace())
 
 	for _, item := range replicationProcessedItems(parent) {
-		ref := item.ResourceID
-		if item.ClusterScoped {
-			ref.Namespace = ""
-		}
-
-		if ref.GetGVKKey("") == targetKey && (item.Created || !item.LastApply.IsZero()) {
-			owners[prefix+"/"+item.FieldOwner("")] = struct{}{}
+		if gvk.PhysicalResourceKey(mapper, item.ResourceID, item.ClusterScoped) == targetKey && (item.Created || !item.LastApply.IsZero()) {
+			owners[item.FieldManager(prefix)] = struct{}{}
 		}
 	}
 

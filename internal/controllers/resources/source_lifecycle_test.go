@@ -66,7 +66,7 @@ func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
 				PruningOnDelete: new(true), Settings: capsulev1beta2.TenantResourceCommonSpecSettings{Adopt: new(false), Force: new(false)},
 				Resources: []capsulev1beta2.ResourceSpec{{Policy: &apiruntime.ResourceReplicationPolicy{Protect: new(true)}, NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"profile": "selected"}}, NamespacedItems: []template.ResourceReference{{APIVersion: "v1", Kind: "ConfigMap", Name: input.Name, Namespace: input.Namespace}}}},
 			}}}
-			require.NoError(t, r.reconcile(t.Context(), c, parent))
+			require.NoError(t, r.reconcile(t.Context(), c, parent, nil))
 			require.Len(t, parent.Status.ProcessedItems, 2)
 			promoted := &corev1.ConfigMap{}
 			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "b", Name: input.Name}, promoted))
@@ -101,7 +101,7 @@ func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
 					snapshots = append(snapshots, obj)
 				}
 				for range 20 {
-					require.ErrorContains(t, r.reconcile(t.Context(), c, parent), wantError)
+					require.ErrorContains(t, r.reconcile(t.Context(), c, parent, nil), wantError)
 				}
 				require.Equal(t, inventory, parent.Status.ProcessedItems)
 				for _, snapshot := range snapshots {
@@ -121,7 +121,7 @@ func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
 			require.NoError(t, c.Update(t.Context(), ns))
 			if scenario == "release failure" || scenario == "delete after release failure" {
 				failRelease = true
-				require.ErrorContains(t, r.reconcile(t.Context(), c, parent), "pruning of 1 resources failed")
+				require.ErrorContains(t, r.reconcile(t.Context(), c, parent, nil), "pruning of 1 resources failed")
 				require.Len(t, parent.Status.ProcessedItems, 2, "retain cleanup records until release succeeds")
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))
 				require.Equal(t, before, promoted)
@@ -134,7 +134,7 @@ func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
 				failRelease = false
 				if scenario == "delete after release failure" {
 					parent.DeletionTimestamp = new(metav1.Now())
-					require.NoError(t, r.reconcile(t.Context(), c, parent))
+					require.NoError(t, r.reconcile(t.Context(), c, parent, nil))
 					require.Empty(t, parent.Status.ProcessedItems)
 					require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))
 					require.Equal(t, before.UID, promoted.UID)
@@ -143,7 +143,7 @@ func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
 					return
 				}
 			}
-			require.NoError(t, r.reconcile(t.Context(), c, parent))
+			require.NoError(t, r.reconcile(t.Context(), c, parent, nil))
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))
 			require.Equal(t, before.UID, promoted.UID)
 			require.Equal(t, before.Data, promoted.Data)
@@ -153,7 +153,7 @@ func TestFullReconciliationProtectsSelectedSources(t *testing.T) {
 			require.Equal(t, "c", parent.Status.ProcessedItems[0].Namespace)
 			require.Zero(t, deletes)
 			parent.DeletionTimestamp = new(metav1.Now())
-			require.NoError(t, r.reconcile(t.Context(), c, parent))
+			require.NoError(t, r.reconcile(t.Context(), c, parent, nil))
 			require.Empty(t, parent.Status.ProcessedItems)
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(promoted), promoted))
 			require.Equal(t, before.Data, promoted.Data)
