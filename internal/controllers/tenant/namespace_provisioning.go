@@ -276,5 +276,9 @@ func (r *Manager) provisionNamespaceLocked(ctx context.Context, log logr.Logger,
 		stat.Conditions.UpdateConditionByType(ready)
 	}
 
-	return stat, bindingErr
+	// Only after the metadata write succeeded, so the condition reports labels
+	// the API server accepted. It is reporting: it never changes readiness.
+	conditionErr := r.publishNamespaceConditions(ctx, log, ns)
+
+	return stat, errors.Join(bindingErr, conditionErr)
 }
