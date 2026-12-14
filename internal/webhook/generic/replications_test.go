@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
+	mockclient "github.com/projectcapsule/capsule/internal/mocks/client"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/processor"
 	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
@@ -85,12 +87,16 @@ func BenchmarkReplicationPolicyAdmission(b *testing.B) {
 }
 
 // The fake client verifies indexed query semantics, not production cache latency.
-func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants int) (client.Client, admission.Request) {
+func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants int, targetNamespaces ...string) (client.Client, admission.Request) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	if err := capsulev1beta2.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
+	}
+	targetNamespace := "tenant-a"
+	if len(targetNamespaces) > 0 {
+		targetNamespace = targetNamespaces[0]
 	}
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithReturnManagedFields()
 	for _, obj := range []client.Object{&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}} {
@@ -100,7 +106,7 @@ func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants i
 		builder.WithIndex(obj, owner.Field(), owner.Func())
 	}
 	for i := range tenants {
-		namespace := "tenant-a"
+		namespace := targetNamespace
 		if i > 0 {
 			namespace = fmt.Sprintf("other-tenant-%d", i)
 		}
@@ -114,14 +120,14 @@ func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants i
 			builder.WithObjects(&capsulev1beta2.TenantResource{Name: "parent", Namespace: namespace, Status: capsulev1beta2.TenantResourceStatus{TenantResourceCommonStatus: status}})
 		}
 	}
-	parentName, parentNamespace := "parent", "tenant-a"
+	parentName, parentNamespace := "parent", targetNamespace
 	if global {
-		parentName, parentNamespace = "tenant-a", ""
+		parentName, parentNamespace = targetNamespace, ""
 	}
-	owner := meta.ReplicationFieldOwnerPrefix(parentName, parentNamespace) + "/tenant-a/tenant-a/0/raw-0/"
-	raw, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "item", "namespace": "tenant-a", "managedFields": []metav1.ManagedFieldsEntry{{Manager: owner}}}})
+	owner := (gvk.ResourceID{Namespace: targetNamespace, Tenant: targetNamespace, Origin: "0/raw-0"}).FieldManager(meta.ReplicationFieldOwnerPrefix(parentName, parentNamespace))
+	raw, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "item", "namespace": targetNamespace, "managedFields": []metav1.ManagedFieldsEntry{{Manager: owner}}}})
 	require.NoError(t, err)
-	return builder.Build(), admission.Request{OldObject: runtime.RawExtension{Raw: raw}, Object: runtime.RawExtension{Raw: raw}, Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Name: "item", Namespace: "tenant-a", UserInfo: authenticationv1.UserInfo{Username: "tenant-owner"}}
+	return builder.Build(), admission.Request{OldObject: runtime.RawExtension{Raw: raw}, Object: runtime.RawExtension{Raw: raw}, Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Name: "item", Namespace: targetNamespace, UserInfo: authenticationv1.UserInfo{Username: "tenant-owner"}}
 }
 
 func TestReplicationProtectionWithoutIndexedParent(t *testing.T) {
@@ -1181,4 +1187,59 @@ func TestReplicationProtectedAdoptedTargetRecoversLostAppliedEvidenceUnderImpers
 	}
 	require.Contains(t, mgrsUnprotect, newUnprotectOwner)
 	require.NotContains(t, mgrsUnprotect, oldUnprotectOwner)
+}
+
+func TestReplicationProtectionUsesBoundedManager(t *testing.T) {
+	for _, state := range []string{"protected", "unprotected", "foreign tenant", "never applied"} {
+		t.Run(state, func(t *testing.T) {
+			target := &unstructured.Unstructured{}
+			target.SetAPIVersion("v1")
+			target.SetKind("ConfigMap")
+			target.SetName("bounded")
+			target.SetNamespace(strings.Repeat("n", 63))
+			id := gvk.NewResourceID(target, strings.Repeat("t", 63), "0/raw-0")
+			item := meta.ObjectReferenceStatus{ResourceID: id, LastApply: metav1.Now(), Policy: &apiruntime.ResourceTemplatePolicy{Protect: new(state != "unprotected")}}
+			if state == "never applied" {
+				item.LastApply = metav1.Time{}
+			}
+			parent := &capsulev1beta2.GlobalTenantResource{Name: "bounded-parent", Status: capsulev1beta2.GlobalTenantResourceStatus{ProcessedItems: meta.ProcessedItems{item}}}
+			prefix := meta.ReplicationFieldOwnerPrefix(parent.Name, "")
+			if state == "foreign tenant" {
+				id.Tenant = strings.Repeat("t", 62) + "b"
+			}
+			target.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: id.FieldManager(prefix)}})
+			matched, protected := replicationTargetProtection(parent, target, id.GetGVKKey(""))
+			require.Equal(t, state == "protected" || state == "unprotected", matched)
+			require.Equal(t, state == "protected", protected)
+		})
+	}
+}
+
+func BenchmarkReplicationBoundedManagerAdmission(b *testing.B) {
+	for _, length := range []int{10, 63} {
+		for _, global := range []bool{false, true} {
+			for _, tenants := range []int{1, 100} {
+				for _, state := range []string{"allow", "deny", "skip"} {
+					b.Run(fmt.Sprintf("namespace-length=%d/global=%t/tenants=%d/%s", length, global, tenants, state), func(b *testing.B) {
+						namespace := strings.Repeat("n", length)
+						base, req := replicationAdmissionFixture(b, global, state != "skip", tenants, namespace)
+						calls := &mockclient.CallCounter{}
+						c := interceptor.NewClient(base.(client.WithWatch), calls.Interceptors())
+						if state == "allow" {
+							req.UserInfo.Username = "system:serviceaccount:" + namespace + ":runner"
+						}
+						h := ReplicaHandler().OnUpdate(c, c, admission.NewDecoder(c.Scheme()), nil)
+						b.ReportAllocs()
+						for b.Loop() {
+							response := h(b.Context(), req)
+							if (response != nil) != (state == "deny") {
+								b.Fatalf("unexpected decision: %#v", response)
+							}
+						}
+						calls.Report(b)
+					})
+				}
+			}
+		}
+	}
 }

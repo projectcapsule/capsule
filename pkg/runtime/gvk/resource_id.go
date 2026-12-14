@@ -4,10 +4,14 @@
 package gvk
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"unicode/utf8"
 
 	k8smeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -107,6 +111,27 @@ func (r ResourceID) FieldOwner(sep string) string {
 		r.Tenant, sep,
 		r.Origin, sep,
 	)
+}
+
+// FieldManager constructs the complete replication SSA manager. Valid legacy
+// names are unchanged; oversized paths retain the parent lookup prefix and a
+// readable prefix, followed by a checksum of the complete untruncated name.
+func (r ResourceID) FieldManager(prefix string) string {
+	manager := prefix + "/" + r.FieldOwner("")
+	if len(manager) <= metav1validation.FieldManagerMaxLength {
+		return manager
+	}
+
+	sum := sha256.Sum256([]byte(manager))
+	checksum := hex.EncodeToString(sum[:16])
+	// Keep the checksum in its own path segment and retain the trailing slash,
+	// preserving the ownership lookup format even when the tenant is truncated.
+	end := metav1validation.FieldManagerMaxLength - len(checksum) - 2
+	for end > 0 && !utf8.RuneStart(manager[end]) {
+		end--
+	}
+
+	return manager[:end] + "/" + checksum + "/"
 }
 
 // PhysicalResourceKey identifies a Kubernetes object independently of its served
