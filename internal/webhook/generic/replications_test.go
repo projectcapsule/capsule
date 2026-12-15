@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -89,8 +90,14 @@ func BenchmarkReplicationPolicyAdmission(b *testing.B) {
 // The fake client verifies indexed query semantics, not production cache latency.
 func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants int, targetNamespaces ...string) (client.Client, admission.Request) {
 	t.Helper()
+	return replicationAdmissionFixtureFor(t, global, protected, tenants, corev1.SchemeGroupVersion.WithKind("ConfigMap"), targetNamespaces...)
+}
+
+func replicationAdmissionFixtureFor(t testing.TB, global, protected bool, tenants int, target schema.GroupVersionKind, targetNamespaces ...string) (client.Client, admission.Request) {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
 	if err := capsulev1beta2.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +105,9 @@ func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants i
 	if len(targetNamespaces) > 0 {
 		targetNamespace = targetNamespaces[0]
 	}
-	builder := fake.NewClientBuilder().WithScheme(scheme).WithReturnManagedFields()
+	mapper := k8smeta.NewDefaultRESTMapper(nil)
+	mapper.Add(target, k8smeta.RESTScopeNamespace)
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).WithReturnManagedFields()
 	for _, obj := range []client.Object{&capsulev1beta2.GlobalTenantResource{}, &capsulev1beta2.TenantResource{}} {
 		index := tenantresource.ProtectedItems{Obj: obj}
 		builder.WithIndex(obj, index.Field(), index.Func())
@@ -112,7 +121,7 @@ func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants i
 		}
 		status := capsulev1beta2.TenantResourceCommonStatus{
 			ServiceAccount: &meta.NamespacedRFC1123ObjectReferenceWithNamespace{Name: "runner", Namespace: meta.RFC1123SubdomainName(namespace)},
-			ProcessedItems: meta.ProcessedItems{{LastApply: metav1.Now(), Version: "v1", Kind: "ConfigMap", Namespace: namespace, Name: "item", Tenant: namespace, Origin: "0/raw-0", Policy: &apiruntime.ResourceTemplatePolicy{Creation: apiruntime.ResourceCreationPolicyMerge, Protect: new(protected)}}},
+			ProcessedItems: meta.ProcessedItems{{LastApply: metav1.Now(), Group: target.Group, Version: target.Version, Kind: target.Kind, Namespace: namespace, Name: "item", Tenant: namespace, Origin: "0/raw-0", Policy: &apiruntime.ResourceTemplatePolicy{Creation: apiruntime.ResourceCreationPolicyMerge, Protect: new(protected)}}},
 		}
 		if global {
 			builder.WithObjects(&capsulev1beta2.GlobalTenantResource{Name: namespace, Status: capsulev1beta2.GlobalTenantResourceStatus{TenantResourceCommonStatus: status}})
@@ -125,9 +134,9 @@ func replicationAdmissionFixture(t testing.TB, global, protected bool, tenants i
 		parentName, parentNamespace = targetNamespace, ""
 	}
 	owner := (gvk.ResourceID{Namespace: targetNamespace, Tenant: targetNamespace, Origin: "0/raw-0"}).FieldManager(meta.ReplicationFieldOwnerPrefix(parentName, parentNamespace))
-	raw, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "item", "namespace": targetNamespace, "managedFields": []metav1.ManagedFieldsEntry{{Manager: owner}}}})
+	raw, err := json.Marshal(map[string]any{"apiVersion": target.GroupVersion().String(), "kind": target.Kind, "metadata": map[string]any{"name": "item", "namespace": targetNamespace, "managedFields": []metav1.ManagedFieldsEntry{{Manager: owner}}}})
 	require.NoError(t, err)
-	return builder.Build(), admission.Request{OldObject: runtime.RawExtension{Raw: raw}, Object: runtime.RawExtension{Raw: raw}, Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Name: "item", Namespace: targetNamespace, UserInfo: authenticationv1.UserInfo{Username: "tenant-owner"}}
+	return builder.Build(), admission.Request{OldObject: runtime.RawExtension{Raw: raw}, Object: runtime.RawExtension{Raw: raw}, Kind: metav1.GroupVersionKind(target), Name: "item", Namespace: targetNamespace, UserInfo: authenticationv1.UserInfo{Username: "tenant-owner"}}
 }
 
 func TestReplicationProtectionWithoutIndexedParent(t *testing.T) {

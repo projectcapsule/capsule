@@ -5,10 +5,12 @@ package generic
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -23,6 +25,8 @@ import (
 	"github.com/projectcapsule/capsule/pkg/runtime/ssa"
 	"github.com/projectcapsule/capsule/pkg/users"
 )
+
+const scaleSubResource = "scale"
 
 type replicaHandler struct{}
 
@@ -79,11 +83,16 @@ func (h *replicaHandler) handler(
 		return nil
 	}
 
+	kind, err := replicationTargetKind(c, req)
+	if err != nil {
+		return ad.ErroredResponse(err)
+	}
+
 	// Checking if the object is managed by a TenantResource, local or global
 	ref := gvk.ResourceID{
-		Group:     req.Kind.Group,
-		Version:   req.Kind.Version,
-		Kind:      req.Kind.Kind,
+		Group:     kind.Group,
+		Version:   kind.Version,
+		Kind:      kind.Kind,
 		Name:      req.Name,
 		Namespace: req.Namespace,
 	}
@@ -96,7 +105,7 @@ func (h *replicaHandler) handler(
 		if old == nil {
 			old = &metav1.PartialObjectMetadata{}
 
-			return decoder.DecodeRaw(req.OldObject, old)
+			return replicationTargetMetadata(ctx, reader, decoder, req, kind, old)
 		}
 
 		return nil
@@ -207,8 +216,45 @@ func (h *replicaHandler) handler(
 		}
 	}
 
-	if update {
+	// A Scale cannot carry or change the parent's replication markers.
+	if update && req.SubResource != scaleSubResource {
 		return h.validateMarkers(ctx, c, reader, decoder, req, old)
+	}
+
+	return nil
+}
+
+// A scale write changes the replicated parent, but its Kind is Scale. Resource
+// identifies the parent.
+func replicationTargetKind(c client.Client, req admission.Request) (schema.GroupVersionKind, error) {
+	if req.SubResource != scaleSubResource {
+		return schema.GroupVersionKind(req.Kind), nil
+	}
+
+	return c.RESTMapper().KindFor(schema.GroupVersionResource(req.Resource))
+}
+
+// The labels and field managers that establish protection exist only on the
+// target. A Scale carries neither, so its parent is read authoritatively; an
+// absent parent leaves nothing to protect.
+func replicationTargetMetadata(ctx context.Context, reader client.Reader, decoder admission.Decoder, req admission.Request, kind schema.GroupVersionKind, target *metav1.PartialObjectMetadata) error {
+	if req.SubResource != scaleSubResource {
+		return decoder.DecodeRaw(req.OldObject, target)
+	}
+
+	scale := &metav1.PartialObjectMetadata{}
+	if err := decoder.DecodeRaw(req.OldObject, scale); err != nil {
+		return err
+	}
+
+	target.SetGroupVersionKind(kind)
+
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: req.Name}, target); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+
+	if scale.GetUID() != "" && scale.GetUID() != target.GetUID() {
+		return fmt.Errorf("scale parent %s was replaced; retry", req.Name)
 	}
 
 	return nil

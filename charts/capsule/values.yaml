@@ -1779,8 +1779,11 @@ webhooks:
       namespaceSelector: {}
       # -- [MatchConditions](https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/#matching-requests-matchpolicy)
       matchConditions:
+        # A Scale carries none of its parent's labels, so every scale write is
+        # sent to the handler, which reads the markers from the parent.
         - name: replication-markers
           expression: >-
+            (has(request.subResource) && request.subResource == 'scale') ||
             [object, oldObject].exists(o, o != null && has(o.metadata.labels) && (
               ('projectcapsule.dev/created-by' in o.metadata.labels && o.metadata.labels['projectcapsule.dev/created-by'] == 'replications') ||
               ('projectcapsule.dev/managed-by' in o.metadata.labels && o.metadata.labels['projectcapsule.dev/managed-by'] == 'replications') ||
@@ -1807,6 +1810,17 @@ webhooks:
             - DELETE
           resources:
             - '*'
+          scope: "*"
+        # A wildcard does not match subresources. Scale changes the replica
+        # count of its parent and needs the same protection.
+        - apiGroups:
+            - '*'
+          apiVersions:
+            - '*'
+          operations:
+            - UPDATE
+          resources:
+            - '*/scale'
           scope: "*"
     services:
       # -- Enable the Hook
