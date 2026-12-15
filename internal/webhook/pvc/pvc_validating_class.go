@@ -35,13 +35,32 @@ func (h *persistentVolumeValidatingClass) OnCreate(
 	tnt *capsulev1beta2.Tenant,
 ) handlers.Func {
 	return func(ctx context.Context, req admission.Request) *admission.Response {
-		allowed := tnt.Spec.StorageClasses
-
-		if allowed == nil {
+		if tnt.Spec.StorageClasses == nil {
 			return nil
 		}
 
-		storageClass := pvc.Spec.StorageClassName
+		// The API server doesn't require the beta annotation to match
+		// spec.storageClassName on creation, and Kubernetes uses the annotation.
+		if class, ok := pvc.GetAnnotations()[corev1.BetaStorageClassAnnotation]; ok &&
+			pvc.Spec.StorageClassName != nil && *pvc.Spec.StorageClassName != class {
+			err := errors.NewStorageClassMismatch(class, *pvc.Spec.StorageClassName)
+
+			recorder.LabeledEvent(
+				pvc,
+				corev1.EventTypeWarning,
+				events.ReasonForbiddenStorageClass,
+				events.ActionValidationDenied,
+				err.Error(),
+			).
+				WithRelated(tnt).
+				WithTenantLabel(tnt).
+				WithRequestAnnotations(req).
+				Emit(ctx)
+
+			return ad.Deny(err.Error())
+		}
+
+		storageClass := effectiveStorageClass(pvc)
 
 		if storageClass == nil {
 			recorder.LabeledEvent(
@@ -59,53 +78,38 @@ func (h *persistentVolumeValidatingClass) OnCreate(
 			return ad.Deny(errors.NewStorageClassNotValid(*tnt.Spec.StorageClasses).Error())
 		}
 
-		selector := false
-
-		// Verify if the StorageClass exists and matches the label selector/expression
-		if len(allowed.MatchExpressions) > 0 || len(allowed.MatchLabels) > 0 {
-			storageClassObj, err := utils.GetStorageClassByName(ctx, reader, *storageClass)
-			if err != nil && !apierrors.IsNotFound(err) {
-				response := admission.Errored(http.StatusInternalServerError, err)
-
-				return &response
-			}
-
-			// Storage Class is present, check if it matches the selector
-			if storageClassObj != nil {
-				selector = allowed.SelectorMatch(storageClassObj)
-			}
-		}
-
-		switch {
-		case allowed.MatchDefault(*storageClass):
-			return nil
-		case allowed.Match(*storageClass) || selector:
-			return nil
-		default:
-			recorder.Eventf(
-				pvc,
-				tnt,
-				corev1.EventTypeWarning,
-				events.ReasonForbiddenStorageClass,
-				events.ActionValidationDenied,
-				"StorageClass %s is forbidden for the Tenant %s", *storageClass, tnt.GetName())
-
-			return ad.Deny(errors.NewStorageClassForbidden(*pvc.Spec.StorageClassName, *tnt.Spec.StorageClasses).Error())
-		}
+		return validateStorageClass(ctx, reader, pvc, recorder, tnt, *storageClass)
 	}
 }
 
 func (h *persistentVolumeValidatingClass) OnUpdate(
-	client.Client,
-	client.Reader,
-	*corev1.PersistentVolumeClaim,
-	*corev1.PersistentVolumeClaim,
-	admission.Decoder,
-	events.EventRecorder,
-	*capsulev1beta2.Tenant,
+	_ client.Client,
+	reader client.Reader,
+	oldPVC *corev1.PersistentVolumeClaim,
+	pvc *corev1.PersistentVolumeClaim,
+	_ admission.Decoder,
+	recorder events.EventRecorder,
+	tnt *capsulev1beta2.Tenant,
 ) handlers.Func {
-	return func(context.Context, admission.Request) *admission.Response {
-		return nil
+	return func(ctx context.Context, _ admission.Request) *admission.Response {
+		if tnt.Spec.StorageClasses == nil {
+			return nil
+		}
+
+		// The beta annotation is immutable, but Kubernetes lets anyone allowed
+		// to update the claim set spec.storageClassName when it has no class.
+		// Validate the class only when it changes, so that updates of claims
+		// admitted earlier don't depend on the current allow-list.
+		storageClass := effectiveStorageClass(pvc)
+		if storageClass == nil {
+			return nil
+		}
+
+		if previous := effectiveStorageClass(oldPVC); previous != nil && *previous == *storageClass {
+			return nil
+		}
+
+		return validateStorageClass(ctx, reader, pvc, recorder, tnt, *storageClass)
 	}
 }
 
@@ -120,4 +124,62 @@ func (h *persistentVolumeValidatingClass) OnDelete(
 	return func(context.Context, admission.Request) *admission.Response {
 		return nil
 	}
+}
+
+// effectiveStorageClass returns the class Kubernetes uses for the claim, as
+// k8s.io/component-helpers/storage/volume.GetPersistentVolumeClaimClass
+// resolves it: the deprecated beta annotation takes precedence over
+// spec.storageClassName. It returns nil when the claim names no class.
+func effectiveStorageClass(pvc *corev1.PersistentVolumeClaim) *string {
+	if pvc == nil {
+		return nil
+	}
+
+	if class, ok := pvc.GetAnnotations()[corev1.BetaStorageClassAnnotation]; ok {
+		return &class
+	}
+
+	return pvc.Spec.StorageClassName
+}
+
+// validateStorageClass checks the class against the Tenant's allow-list. The
+// StorageClass is only read when its name matches no entry and the allow-list
+// selects classes by label.
+func validateStorageClass(
+	ctx context.Context,
+	reader client.Reader,
+	pvc *corev1.PersistentVolumeClaim,
+	recorder events.EventRecorder,
+	tnt *capsulev1beta2.Tenant,
+	storageClass string,
+) *admission.Response {
+	allowed := tnt.Spec.StorageClasses
+
+	if allowed.MatchDefault(storageClass) || allowed.Match(storageClass) {
+		return nil
+	}
+
+	if storageClass != "" && (len(allowed.MatchExpressions) > 0 || len(allowed.MatchLabels) > 0) {
+		storageClassObj, err := utils.GetStorageClassByName(ctx, reader, storageClass)
+		if err != nil && !apierrors.IsNotFound(err) {
+			response := admission.Errored(http.StatusInternalServerError, err)
+
+			return &response
+		}
+
+		// A StorageClass that doesn't exist never matches the selector.
+		if storageClassObj != nil && allowed.SelectorMatch(storageClassObj) {
+			return nil
+		}
+	}
+
+	recorder.Eventf(
+		pvc,
+		tnt,
+		corev1.EventTypeWarning,
+		events.ReasonForbiddenStorageClass,
+		events.ActionValidationDenied,
+		"StorageClass %s is forbidden for the Tenant %s", storageClass, tnt.GetName())
+
+	return ad.Deny(errors.NewStorageClassForbidden(storageClass, *allowed).Error())
 }

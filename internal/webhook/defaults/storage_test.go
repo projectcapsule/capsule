@@ -302,3 +302,88 @@ func TestPVCStorageClassDefaultsLookupErrors(t *testing.T) {
 		}
 	})
 }
+
+// Kubernetes uses the deprecated beta annotation before spec.storageClassName,
+// and its DefaultStorageClass admission plugin leaves annotated claims
+// unchanged. The Tenant default must do the same, so that the validating
+// webhook checks the class the claim requests (GHSA-j46m-jg7v-mcch).
+func TestMutatePVCDefaultsBetaStorageClassAnnotation(t *testing.T) {
+	t.Parallel()
+
+	scheme := storageScheme(t)
+
+	cases := []struct {
+		name        string
+		spec        *string
+		annotation  *string
+		wantDefault bool
+		wantLists   int
+	}{
+		{name: "annotation only", annotation: new("premium")},
+		{name: "annotation of an allowed class", annotation: new("silver")},
+		{name: "annotation and spec", spec: new("gold"), annotation: new("premium")},
+		{name: "empty annotation", annotation: new("")},
+		{name: "no class", wantDefault: true, wantLists: 1},
+		{name: "explicit non-default class", spec: new("silver"), wantLists: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newStorageClient(t, scheme, nil,
+				storageTenant("solar", &api.DefaultAllowedListSpec{
+					Default: "gold",
+					Exact:   []string{"gold", "silver"},
+				}, "solar"),
+				storageClass("silver", nil),
+			)
+
+			pvc := &corev1.PersistentVolumeClaim{
+				Name: "data", Namespace: "solar",
+				Spec: corev1.PersistentVolumeClaimSpec{StorageClassName: tc.spec},
+			}
+			if tc.annotation != nil {
+				pvc.Annotations = map[string]string{corev1.BetaStorageClassAnnotation: *tc.annotation}
+			}
+
+			raw, err := json.Marshal(pvc)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			response := mutatePVCDefaults(context.Background(), admission.Request{
+				Operation: admissionv1.Create,
+				Namespace: "solar",
+				Object:    runtime.RawExtension{Raw: raw}}, c, admission.NewDecoder(scheme), "solar")
+
+			if lists := c.lists.Load(); lists != int64(tc.wantLists) {
+				t.Fatalf("tenant lists = %d, want %d", lists, tc.wantLists)
+			}
+
+			if tc.annotation != nil && c.gets.Load() != 0 {
+				t.Fatalf("annotated claims must skip lookups, got %d gets", c.gets.Load())
+			}
+
+			if !tc.wantDefault {
+				if response != nil {
+					t.Fatalf("response = %#v, want nil", response)
+				}
+
+				return
+			}
+
+			if response == nil || !response.Allowed {
+				t.Fatalf("response = %#v, want a patch", response)
+			}
+
+			for _, patch := range response.Patches {
+				if patch.Path == "/spec/storageClassName" && patch.Value == "gold" {
+					return
+				}
+			}
+
+			t.Fatalf("patches = %#v, want spec.storageClassName set to the Tenant default", response.Patches)
+		})
+	}
+}
