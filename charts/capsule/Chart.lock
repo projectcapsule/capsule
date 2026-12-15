@@ -1,6 +1,6 @@
 dependencies:
 - name: capsule-proxy
   repository: oci://ghcr.io/projectcapsule/charts
-  version: 0.15.3
-digest: sha256:ecc3daacb5193e3fa7d4d5c066e4862348da77f1cd4fd5a7eee3c1080d0554cb
-generated: "2026-10-25T10:23:03.105636577Z"
+  version: 0.16.0
+digest: sha256:ec3cfea06b2f2c111dc8948c51c858ed9a984be434b887e4688359fae6e41289
+generated: "2026-12-15T18:08:34.909976118Z"
