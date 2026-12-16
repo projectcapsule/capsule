@@ -13,6 +13,9 @@ metadata:
   {{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  {{- if not (kindIs "invalid" .Values.manager.revisionHistoryLimit) }}
+  revisionHistoryLimit: {{ .Values.manager.revisionHistoryLimit }}
+  {{- end }}
   strategy:
     {{- toYaml .Values.manager.deploymentStrategy | nindent 4 }}
   selector:

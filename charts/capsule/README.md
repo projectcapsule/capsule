@@ -143,6 +143,7 @@ and [replication documentation](https://projectcapsule.dev/docs/replications/).
 | manager.controllers.replications.priorityClassName | string | `nil` | Overrides priorityClassName. Unset inherits priorityClassName. |
 | manager.controllers.replications.replicaCount | int | `nil` | Overrides replicaCount for replication Deployments. Unset inherits replicaCount. |
 | manager.controllers.replications.resources | object | `nil` | Replaces manager.resources for replication pods. Unset inherits manager.resources; {} clears requests and limits. |
+| manager.controllers.replications.revisionHistoryLimit | int | `nil` | Overrides manager.revisionHistoryLimit for replication Deployments. Unset inherits manager.revisionHistoryLimit. |
 | manager.controllers.replications.tolerations | list | `nil` | Overrides tolerations. Unset inherits tolerations. |
 | manager.controllers.replications.topologySpreadConstraints | list | `nil` | Overrides topologySpreadConstraints. Unset inherits topologySpreadConstraints. |
 | manager.daemonsetStrategy | object | `{"type":"RollingUpdate"}` | [Daemonset Strategy](https://kubernetes.io/docs/tasks/manage-daemon/update-daemon-set/#creating-a-daemonset-with-rollingupdate-update-strategy) |
@@ -212,6 +213,7 @@ and [replication documentation](https://projectcapsule.dev/docs/replications/).
 | manager.rbac.strict | bool | `false` | Use explicit controller permissions instead of cluster-admin. Generic namespace cleanup requires get/list/watch/delete/deletecollection/patch on all API groups and resources, including custom resources. Kubernetes RBAC cannot limit patch to finalizers or terminating namespaces; this permission applies cluster-wide to all patchable fields. The default owner ClusterRoles (admin, provisioner and deleter) can be bound to tenant owners out of the box; add custom owner ClusterRoles via bindableClusterRoles. Additional permissions such as create/update for replicated resources must be aggregated via ClusterRoles labeled projectcapsule.dev/aggregate-to-controller: "true". |
 | manager.readinessProbe | object | `{"httpGet":{"path":"/readyz","port":10080}}` | Configure the readiness probe using Deployment probe spec |
 | manager.resources | object | `{}` | Set the resource requests/limits for the Capsule manager container |
+| manager.revisionHistoryLimit | int | `nil` | Number of old ReplicaSets to retain for rollbacks when manager.kind is Deployment. Unset uses the Kubernetes default (10); 0 disables rollbacks. |
 | manager.securityContext | object | `{}` | Set the securityContext for the Capsule container |
 | manager.volumeMounts | list | `[]` | Set the additional volumeMounts needed for the Capsule manager container |
 | manager.volumes | list | `[]` | Set the additional volumes needed for the Capsule manager container |

@@ -207,6 +207,10 @@ manager:
       # @schema type:[array, null]
       # -- (list) Overrides manager.env. Unset inherits manager.env.
       env:
+      # @schema type:[integer, null]
+      # @schema minimum: 0
+      # -- (int) Overrides manager.revisionHistoryLimit for replication Deployments. Unset inherits manager.revisionHistoryLimit.
+      revisionHistoryLimit:
       # @schema type:[object, null]
       # @schema additionalProperties: true
       # -- (object) Replaces manager.deploymentStrategy. Unset inherits the main controller strategy.
@@ -306,6 +310,11 @@ manager:
     type: "RollingUpdate"
     # rollingUpdate:
     #   maxUnavailable: 1
+
+  # @schema type:[integer, null]
+  # @schema minimum: 0
+  # -- (int) Number of old ReplicaSets to retain for rollbacks when manager.kind is Deployment. Unset uses the Kubernetes default (10); 0 disables rollbacks.
+  revisionHistoryLimit:
 
   # -- [Daemonset Strategy](https://kubernetes.io/docs/tasks/manage-daemon/update-daemon-set/#creating-a-daemonset-with-rollingupdate-update-strategy)
   daemonsetStrategy:

@@ -515,6 +515,14 @@
                                     ],
                                     "additionalProperties": true
                                 },
+                                "revisionHistoryLimit": {
+                                    "description": "Overrides manager.revisionHistoryLimit for replication Deployments. Unset inherits manager.revisionHistoryLimit.",
+                                    "type": [
+                                        "integer",
+                                        "null"
+                                    ],
+                                    "minimum": 0
+                                },
                                 "tolerations": {
                                     "description": "Overrides tolerations. Unset inherits tolerations.",
                                     "type": [
@@ -940,6 +948,14 @@
                 "resources": {
                     "description": "Set the resource requests/limits for the Capsule manager container",
                     "type": "object"
+                },
+                "revisionHistoryLimit": {
+                    "description": "Number of old ReplicaSets to retain for rollbacks when manager.kind is Deployment. Unset uses the Kubernetes default (10); 0 disables rollbacks.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
                 },
                 "securityContext": {
                     "description": "Set the securityContext for the Capsule container",
