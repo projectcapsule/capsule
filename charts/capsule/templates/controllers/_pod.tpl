@@ -138,6 +138,8 @@ spec:
       {{- if .replications }}
       - name: CAPSULE_RELEASE_NAME
         value: {{ .Release.Name | quote }}
+      - name: CAPSULE_LEGACY_APP_NAME
+        value: {{ .legacyApplicationName | quote }}
       {{- end }}
       {{- if and (not .replications) .Values.manager.options.tracing.enabled }}
       {{- if or .Values.manager.options.tracing.basicAuth.username .Values.manager.options.tracing.basicAuth.existingSecret.name }}

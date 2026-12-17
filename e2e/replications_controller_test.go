@@ -24,7 +24,7 @@ import (
 
 // Serial because this exercises a shared background-controller outage.
 var _ = Describe("Dedicated replication controller", Serial, Label("config", "replications", "replication-controller"), func() {
-	It("keeps restarted workers live but unready until legacy replica templates are retired", Label("replication-handoff"), func() {
+	It("ignores addons in the same release while gating restarted workers on legacy Capsule replicas", Label("replication-handoff"), func() {
 		ctx := context.Background()
 		prefix := "legacy-handoff-" + rand.String(5)
 		owners, namespaces := watchNamespaces(prefix)
@@ -61,10 +61,36 @@ var _ = Describe("Dedicated replication controller", Serial, Label("config", "re
 		legacySpec := worker.Spec.Template.Spec.DeepCopy()
 		for i := range legacySpec.Containers {
 			if legacySpec.Containers[i].Name == "manager" {
+				for _, env := range legacySpec.Containers[i].Env {
+					if env.Name == "CAPSULE_LEGACY_APP_NAME" {
+						legacyLabels["app.kubernetes.io/name"] = env.Value
+					}
+				}
 				legacySpec.Containers[i].Args = legacySpec.Containers[i].Args[1:]
 			}
 		}
+		Expect(legacyLabels["app.kubernetes.io/name"]).NotTo(BeEmpty(), "handoff must identify the core application's name")
+		By("keeping an unrelated manager workload in the same Helm release throughout the handoff")
+		addonLabels := map[string]string{"projectcapsule.dev/legacy-handoff": prefix, "app.kubernetes.io/instance": worker.Labels["app.kubernetes.io/instance"], "app.kubernetes.io/name": "resource-permits"}
+		addonSpec := legacySpec.DeepCopy()
+		// No matching node is needed: desired replicas alone reproduced the false
+		// block, and pending addon Pods and ReplicaSets must also be ignored.
+		addonSpec.NodeSelector = map[string]string{"projectcapsule.dev/handoff-addon": prefix}
+		addon := &appsv1.Deployment{Name: prefix + "-addon", Namespace: ControllerNamespace, Labels: addonLabels, Spec: appsv1.DeploymentSpec{Replicas: new(int32(1)), Selector: &metav1.LabelSelector{MatchLabels: addonLabels}, Template: corev1.PodTemplateSpec{Labels: addonLabels, Spec: *addonSpec}}}
+		Expect(k8sClient.Create(ctx, addon)).To(Succeed())
+		DeferCleanup(DeleteInBackground, addon)
+		Eventually(func(g Gomega) {
+			pods := &corev1.PodList{}
+			g.Expect(k8sClient.List(ctx, pods, client.InNamespace(ControllerNamespace), client.MatchingLabels(addonLabels))).To(Succeed())
+			g.Expect(pods.Items).To(HaveLen(1))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		legacy := &appsv1.ReplicaSet{Name: prefix, Namespace: ControllerNamespace, Labels: legacyLabels, Spec: appsv1.ReplicaSetSpec{Replicas: new(int32(1)), Selector: &metav1.LabelSelector{MatchLabels: legacyLabels}, Template: corev1.PodTemplateSpec{Labels: legacyLabels, Spec: *legacySpec}}}
+		// Keep the core Deployment from adopting this deliberately old ReplicaSet
+		// now that it carries the real Capsule application labels.
+		anchor := &corev1.ConfigMap{Name: prefix, Namespace: ControllerNamespace}
+		Expect(k8sClient.Create(ctx, anchor)).To(Succeed())
+		DeferCleanup(DeleteInBackground, anchor)
+		legacy.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(anchor, corev1.SchemeGroupVersion.WithKind("ConfigMap"))}
 		scale := func(obj client.Object, replicas int32) {
 			Eventually(func() error {
 				fresh := obj.DeepCopyObject().(client.Object)
@@ -155,6 +181,8 @@ var _ = Describe("Dedicated replication controller", Serial, Label("config", "re
 			g.Expect(output.Data["value"]).To(Equal("after-handoff"))
 			g.Expect(len(readyWatchControllerPods(ctx))).To(BeNumerically(">=", originalReplicas))
 		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(addon), addon)).To(Succeed())
+		Expect(*addon.Spec.Replicas).To(Equal(int32(1)), "workers must recover without scaling the addon down")
 	})
 
 	It("preserves admission and tenant profiles while replication workers are unavailable", func() {

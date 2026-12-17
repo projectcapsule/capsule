@@ -18,17 +18,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-const releaseNameEnvironment = "CAPSULE_RELEASE_NAME"
+const (
+	releaseNameEnvironment     = "CAPSULE_RELEASE_NAME"
+	applicationNameEnvironment = "CAPSULE_LEGACY_APP_NAME"
+)
 
 // Legacy combined controllers use the core lease. Before starting a separate
 // election domain, wait until neither running pods nor their workload templates
 // can start a legacy controller, including standby replicas and old ReplicaSets.
 type legacyHandoff struct {
-	reader    client.Reader
-	namespace string
-	release   string
-	completed chan struct{}
-	once      sync.Once
+	reader      client.Reader
+	namespace   string
+	release     string
+	application string
+	completed   chan struct{}
+	once        sync.Once
 }
 
 func (h *legacyHandoff) wait(ctx context.Context) error {
@@ -65,10 +69,19 @@ func (h *legacyHandoff) ready(_ *http.Request) error {
 }
 
 func (h *legacyHandoff) blockedBy(ctx context.Context) (string, error) {
-	opts := []client.ListOption{client.InNamespace(h.namespace)}
-	if h.release != "" {
-		opts = append(opts, client.MatchingLabels{"app.kubernetes.io/instance": h.release})
+	application := h.application
+	if application == "" {
+		application = "capsule"
 	}
+
+	// A Helm release can contain other operators with a manager container. Select
+	// only the core application's identity, which is shared by legacy replicas.
+	labels := client.MatchingLabels{"app.kubernetes.io/name": application}
+	if h.release != "" {
+		labels["app.kubernetes.io/instance"] = h.release
+	}
+
+	opts := []client.ListOption{client.InNamespace(h.namespace), labels}
 
 	var deployments appsv1.DeploymentList
 	if err := h.reader.List(ctx, &deployments, opts...); err != nil {
