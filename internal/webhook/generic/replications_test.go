@@ -141,7 +141,7 @@ func replicationAdmissionFixtureFor(t testing.TB, global, protected bool, tenant
 
 func TestReplicationProtectionWithoutIndexedParent(t *testing.T) {
 	for _, marker := range []string{meta.ProtectedByCapsuleLabel, meta.ReplicationProtectionLabel} {
-		for _, operation := range []string{"update", "remove protection", "delete"} {
+		for _, operation := range []string{"update", "remove protection", "null labels", "delete"} {
 			t.Run(marker+"/"+operation, func(t *testing.T) {
 				c, req := replicationAdmissionFixture(t, false, false, 1)
 				value := meta.ValueControllerReplications
@@ -152,6 +152,9 @@ func TestReplicationProtectionWithoutIndexedParent(t *testing.T) {
 				req.Object = req.OldObject
 				if operation == "remove protection" {
 					req.Object.Raw = []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"item","namespace":"tenant-a"}}`)
+				}
+				if operation == "null labels" {
+					req.Object.Raw = []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"item","namespace":"tenant-a","labels":null}}`)
 				}
 				reads, lists, namespaceReads := 0, 0, 0
 				c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{

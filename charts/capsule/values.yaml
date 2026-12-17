@@ -1793,7 +1793,7 @@ webhooks:
         - name: replication-markers
           expression: >-
             (has(request.subResource) && request.subResource == 'scale') ||
-            [object, oldObject].exists(o, o != null && has(o.metadata.labels) && (
+            [object, oldObject].exists(o, o != null && has(o.metadata.labels) && o.metadata.labels != null && (
               ('projectcapsule.dev/created-by' in o.metadata.labels && o.metadata.labels['projectcapsule.dev/created-by'] == 'replications') ||
               ('projectcapsule.dev/managed-by' in o.metadata.labels && o.metadata.labels['projectcapsule.dev/managed-by'] == 'replications') ||
               ('projectcapsule.dev/protected-by' in o.metadata.labels && o.metadata.labels['projectcapsule.dev/protected-by'] == 'replications') ||
