@@ -37,3 +37,7 @@ hack/generated/
 kind.yaml
 capsule-seccomp.json
 kubeconfig.yaml
+
+# Locked development environment and task state
+.devbox/
+.task/

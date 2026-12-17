@@ -250,7 +250,7 @@ status: ## Show nodes, Helm releases, ingresses, and pods.
 	@$(KUBECTL) get pods --all-namespaces
 
 dev-image: check-dev ## Build Capsule from the current checkout and load it into kind.
-	@$(MAKE) --no-print-directory -C '$(ROOT_DIR)' ko-build-capsule CAPSULE_IMG='$(DEV_IMAGE)' VERSION='$(DEV_VERSION)' GIT_TAG_COMMIT='$(DEV_GIT_COMMIT)'
+	@devbox run --config '$(ROOT_DIR)' -- task --dir '$(ROOT_DIR)' image:build CAPSULE_IMG='$(DEV_IMAGE)' VERSION='$(DEV_VERSION)' GIT_TAG_COMMIT='$(DEV_GIT_COMMIT)'
 	@kind load docker-image '$(DEV_IMAGE):$(DEV_VERSION)' --name '$(CLUSTER_NAME)'
 
 dev-capsule: check-dev certificates ## Deploy the current Capsule source and chart into a running playground.

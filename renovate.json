@@ -1,7 +1,11 @@
 {
   "minimumReleaseAge": null,
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", ":dependencyDashboard", "helpers:pinGitHubActionDigests"],
+  "extends": [
+    "config:recommended",
+    ":dependencyDashboard",
+    "helpers:pinGitHubActionDigests"
+  ],
   "baseBranchPatterns": [
     "main"
   ],
@@ -12,8 +16,12 @@
   "commitMessageLowerCase": "auto",
   "semanticCommits": "enabled",
   "semanticCommitType": "feat",
-  "ignorePaths": ["docs"],
-  "labels": ["renovate"],
+  "ignorePaths": [
+    "docs"
+  ],
+  "labels": [
+    "renovate"
+  ],
   "flux": {
     "managerFilePatterns": [
       "/^.*flux\\.yaml$/"
@@ -21,7 +29,10 @@
   },
   "packageRules": [
     {
-      "matchManagers": ["github-actions", "flux"],
+      "matchManagers": [
+        "github-actions",
+        "flux"
+      ],
       "groupName": "all-ci-updates",
       "matchUpdateTypes": [
         "major",
@@ -30,14 +41,22 @@
       ]
     },
     {
-      "matchManagers": ["github-actions"],
-      "matchPackageNames": ["sigstore/cosign-installer"],
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchPackageNames": [
+        "sigstore/cosign-installer"
+      ],
       "enabled": false
     },
     {
       "description": "grc.store requires the trusted publisher's v1 tag in its OIDC identity",
-      "matchManagers": ["github-actions"],
-      "matchPackageNames": ["revanite-io/pvtr-publish-results"],
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchPackageNames": [
+        "revanite-io/pvtr-publish-results"
+      ],
       "pinDigests": false,
       "enabled": false
     },
@@ -53,20 +72,29 @@
       "minimumReleaseAge": "14 days"
     },
     {
-      "matchManagers": ["helmv3","helm-values"],
+      "matchManagers": [
+        "helmv3",
+        "helm-values"
+      ],
       "minimumReleaseAge": null
     },
     {
       "description": "MicroShift: each tracked version line only receives updates from its own minor",
-      "matchDepTypes": ["microshift-4.21"],
+      "matchDepTypes": [
+        "microshift-4_21"
+      ],
       "allowedVersions": "/^4\\.21\\./"
     },
     {
-      "matchDepTypes": ["microshift-4.22"],
+      "matchDepTypes": [
+        "microshift-4_22"
+      ],
       "allowedVersions": "/^4\\.22\\./"
     },
     {
-      "matchDepTypes": ["microshift-5.0"],
+      "matchDepTypes": [
+        "microshift-5_0"
+      ],
       "allowedVersions": "/^5\\.0\\./"
     }
   ],
@@ -74,10 +102,10 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^Makefile$/"
+        "/^Taskfile\\.yml$/"
       ],
       "matchStrings": [
-        "MICROSHIFT_TAG_(?<minor>\\d+\\.\\d+)\\s*:=\\s*(?<currentValue>\\S+)"
+        "MICROSHIFT_TAG_(?<minor>\\d+_\\d+):\\s*['\"]?(?<currentValue>[^\\s'\"]+)"
       ],
       "depNameTemplate": "microshift-io/microshift",
       "depTypeTemplate": "microshift-{{{minor}}}",
@@ -87,28 +115,33 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^Makefile$/"
+        "/^Taskfile\\.yml$/"
       ],
       "matchStrings": [
-        "(?<depName>[A-Z0-9_]+)_VERSION\\s*[:=?]+\\s*\"?(?<currentValue>[^\"\\r\\n]+)\"?[\\r\\n]+\\s*(?<depName2>[A-Z0-9_]+)_LOOKUP\\s*[:=?]+\\s*\"?(?<lookupValue>[^\"\\r\\n]+)\"?(?:[\\r\\n]+\\s*(?<depName3>[A-Z0-9_]+)_RENOVATE\\s*[:=?]+\\s*\"?(?<renovateValue>[^\"\\r\\n]+)\"?)?(?:[\\r\\n]+\\s*(?<depName4>[A-Z0-9_]+)_SOURCE\\s*[:=?]+\\s*\"?(?<sourceValue>[^\"\\r\\n]+)\"?)?"
+        "(?<family>[A-Z0-9_]+)_VERSION:\\s*[\\'\\\"]?(?<currentValue>v?\\d+\\.\\d+\\.\\d+)[\\'\\\"]?\\s*\\n\\s*[A-Z0-9_]+_LOOKUP:\\s*[\\'\\\"]?(?<depName>[^\\s\\'\\\"]+)"
       ],
-      "depNameTemplate": "{{lookupValue}}",
-      "datasourceTemplate": "{{#if sourceValue}}{{sourceValue}}{{else}}github-tags{{/if}}",
-      "packageNameTemplate": "{{#if renovateValue}}{{renovateValue}}{{else}}{{lookupValue}}{{/if}}",
-      "versioningTemplate": "semver"
+      "datasourceTemplate": "github-tags"
     },
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/.*\\.pre-commit-config\\.ya?ml$/"
+        "/^Taskfile\\.yml$/"
       ],
       "matchStrings": [
-        "repo:\\s*https://github\\.com/(?<lookupValue>[^/]+/[^\\s]+)[\\s\\S]*?rev:\\s*(?<currentValue>v?\\d+\\.\\d+\\.\\d+)"
+        "go install github\\.com/(?<depName>google/ko)@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
       ],
-      "depNameTemplate": "{{lookupValue}}",
-      "datasourceTemplate": "github-tags",
-      "packageNameTemplate": "{{lookupValue}}",
-      "versioningTemplate": "semver"
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^devbox\\.json$/"
+      ],
+      "matchStrings": [
+        "\"NWA_VERSION\":\\s*\"(?<currentValue>v[^\"]+)\""
+      ],
+      "depNameTemplate": "B1NARY-GR0UP/nwa",
+      "datasourceTemplate": "github-tags"
     }
   ]
 }

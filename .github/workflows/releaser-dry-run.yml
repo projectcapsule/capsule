@@ -7,12 +7,18 @@ on:
   pull_request:
     paths:
       - ".github/workflows/releaser*.yml"
+      - ".github/actions/setup/**"
       - ".goreleaser.yml"
-      - "cmd/**"
+      - "devbox.json"
+      - "devbox.lock"
+      - "Taskfile.yml"
+      - "*.go"
+      - "api/**"
       - "go.mod"
       - "go.sum"
       - "internal/**"
       - "pkg/**"
+      - "cmd/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,7 +26,7 @@ concurrency:
 
 jobs:
   dry-run:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,23 +34,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: "go.mod"
-          cache: false
-
-      - name: Setup caches
-        uses: $/.github/actions/setup-caches
-        timeout-minutes: 5
-        continue-on-error: true
+      - uses: ./.github/actions/setup
 
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
 
+      - name: Validate GoReleaser configuration
+        run: devbox run -- goreleaser check
+
       - name: Run GoReleaser dry run
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          version: latest
-          args: release --snapshot --clean --skip=publish,sign --timeout 90m
+        run: devbox run -- goreleaser release --snapshot --clean --skip=publish,sign --timeout 90m
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -1,0 +1,112 @@
+minimum_prek_version = "0.5.5"
+default_install_hook_types = ["pre-commit", "commit-msg"]
+default_stages = ["pre-commit"]
+exclude = '^(\.devbox/|\.task/|bin/|dist/|builds/)'
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "check-executables-have-shebangs", stages = ["pre-commit", "manual"], groups = ["files"], priority = 10 },
+  { id = "end-of-file-fixer", stages = ["pre-commit"], groups = ["files"], priority = 10 },
+  { id = "trailing-whitespace", stages = ["pre-commit"], groups = ["files"], priority = 10 },
+  { id = "check-merge-conflict", stages = ["pre-commit", "manual"], groups = ["files"], priority = 10 },
+  { id = "check-json", stages = ["pre-commit", "manual"], groups = ["files"], priority = 10 },
+  { id = "check-toml", stages = ["pre-commit", "manual"], groups = ["files"], priority = 10 },
+  { id = "check-yaml", args = ["--allow-multiple-documents"], exclude = '^charts/[^/]+/templates/', stages = ["pre-commit", "manual"], groups = ["files"], priority = 10 },
+  # CI reports whitespace problems without modifying files.
+  { id = "end-of-file-fixer", alias = "end-of-file-check", args = ["--check"], stages = ["manual"], groups = ["files"], priority = 10 },
+  { id = "trailing-whitespace", alias = "trailing-whitespace-check", args = ["--check"], stages = ["manual"], groups = ["files"], priority = 10 },
+]
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "generated"
+name = "Generate API code and manifests"
+entry = "devbox run -- task generate manifests mocks"
+language = "system"
+files = '^(api/|pkg/|internal/|go\.(mod|sum)$)'
+pass_filenames = false
+require_serial = true
+priority = 0
+
+[[repos.hooks]]
+id = "helm-docs"
+name = "Generate Helm documentation"
+entry = "devbox run -- task helm:docs"
+language = "system"
+files = '^charts/'
+pass_filenames = false
+priority = 10
+
+[[repos.hooks]]
+id = "helm-schema"
+name = "Generate Helm values schema"
+entry = "devbox run -- task helm:schema"
+language = "system"
+files = '^charts/'
+pass_filenames = false
+priority = 10
+
+[[repos.hooks]]
+id = "helm-lint"
+name = "Lint Helm chart"
+entry = "devbox run -- task helm:lint"
+language = "system"
+files = '^charts/'
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "golangci-lint"
+name = "Lint Go sources"
+entry = "devbox run -- task lint"
+language = "system"
+types = ["go"]
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "go-test"
+name = "Run Go unit tests"
+entry = "devbox run -- task test"
+language = "system"
+types = ["go"]
+pass_filenames = false
+priority = 30
+
+[[repos.hooks]]
+id = "yamllint"
+name = "Lint YAML"
+entry = "devbox run -- task lint:yaml"
+language = "system"
+types = ["yaml"]
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "actionlint"
+name = "Validate GitHub Actions"
+entry = "devbox run -- task lint:actions"
+language = "system"
+files = '^\.github/(workflows/|actions/)'
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "zizmor"
+name = "Security-lint GitHub Actions"
+entry = "devbox run -- task lint:zizmor"
+language = "system"
+files = '^\.github/(workflows/|actions/)'
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "conventional-commit"
+name = "Check Conventional Commit message"
+entry = "devbox run -- task lint:commit-message --"
+language = "system"
+stages = ["commit-msg"]
+priority = 10

@@ -17,6 +17,12 @@ design and follow the conventions of the package you are changing.
 - Align every feature with the current repository structure and architecture.
 - Search for existing implementations before adding code. Reuse or extend existing
   types, helpers, handlers, controllers, caches, and test fixtures wherever possible.
+- Use the existing Go unit tests, Ginkgo/Gomega suites, fixtures, and Devbox/Task
+  commands for validation. Do not create ad hoc testing scripts, temporary
+  validation programs, fake command executables or PATH shims, or shell-based
+  command-invocation harnesses embedded in Go tests. Extend the established tests
+  when behavior needs coverage; validate tooling changes with the existing tool
+  checks and suites instead of inventing a separate harness.
 - Every change requires unit tests and end-to-end (e2e) tests. Add or extend coverage
   for the changed behavior; an unrelated passing suite is insufficient.
 - Cover application behavior with handler/controller unit tests and tenant e2e
@@ -24,7 +30,16 @@ design and follow the conventions of the package you are changing.
   them; chart configuration changes alone do not require those additions.
 - Do not create, edit, or regenerate repository Markdown documentation unless the
   user explicitly requests it. Report implementation details, performance evidence,
-  and review findings in the response or PR instead.
+  and review findings in the response or PR instead. This restriction applies to
+  documentation in the Capsule repository; it does not replace the website
+  documentation requirement below.
+- For every documentation-relevant change, open a dedicated documentation PR
+  against [projectcapsule/website](https://github.com/projectcapsule/website).
+  This includes changes to documented features, APIs, CLI flags, Helm values,
+  installation, upgrades, and operating or development workflows. Update the
+  relevant existing website pages and cross-link the implementation and
+  documentation PRs. Do not wait for a separate documentation request. For changes
+  with no documentation impact, explain that assessment in the handoff or PR.
 - Every e2e change must cover positive and negative cases with one or more real
   Tenant objects present. Add multiple tenants whenever isolation or shared state
   is involved.
@@ -83,11 +98,12 @@ designed at the right level.
 ## Start with the repository
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md), [DEVELOPMENT.md](DEVELOPMENT.md), and the
-relevant [Makefile](Makefile) targets. Check [go.mod](go.mod),
-[.golangci.yaml](.golangci.yaml), and [.github/workflows](.github/workflows) for the
-actual toolchain, formatting, and CI requirements. Prefer executable targets and
-current code when older development examples disagree with them; do not copy stale
-version numbers or nonexistent targets.
+relevant [Taskfile.yml](Taskfile.yml) tasks. Use the locked toolchain in
+[devbox.json](devbox.json) and [devbox.lock](devbox.lock), together with
+[go.mod](go.mod), [.golangci.yaml](.golangci.yaml), and
+[.github/workflows](.github/workflows). The Makefile only forwards compatibility
+commands to Task. Prefer current executable tasks when older development examples
+disagree with them; do not copy stale version numbers or nonexistent targets.
 
 Before implementing a change:
 
@@ -122,7 +138,7 @@ Before implementing a change:
 | `pkg/runtime/indexers/`, `pkg/runtime/predicates/` | Indexed lookups and event filtering. Register needed indexes through the existing manager setup. |
 | `pkg/runtime/`, `pkg/utils/` | Existing runtime and utility helpers. Prefer the most specific existing package over adding miscellaneous helpers. |
 | `internal/metrics/` | Existing metric recorders and lifecycle cleanup. |
-| `internal/mocks/` | Generated client mocks (`make mocks` via mockgen). Regenerate instead of hand-editing. |
+| `internal/mocks/` | Generated client mocks (`task mocks` via mockgen). Regenerate instead of hand-editing. |
 | `e2e/` | Ginkgo/Gomega integration tests against an existing Kubernetes cluster, with shared clients and lifecycle helpers. |
 | `e2e/stress/` | KWOK/KinD setup and tenant workload seeding for scalability investigations. |
 | `playground/` | Local kind + Flux demo environment (Capsule, Capsule Proxy, Dex, Headlamp). Not part of controller code or test validation. |
@@ -361,10 +377,12 @@ using a fake client, or running against an old controller image is not an e2e pa
   selected scope. When platform behavior is impacted, also run the scoped OpenShift
   scenarios locally against MicroShift in a container, using the procedure in
   [DEVELOPMENT.md](DEVELOPMENT.md) ("OpenShift e2e (MicroShift)", condensed in the
-  command table below). Never run `make e2e-openshift`, `make e2e-build-openshift`,
-  or `hack/microshift/install.sh` directly on the host: they install MicroShift as
-  root (apt, ufw, systemd) and are for the GitHub runner. The install script only
-  runs inside the container. Label specs that cannot run on OpenShift with
+  command table below). Never run `task e2e:openshift`,
+  `task e2e:build-openshift`, their Make aliases, or `hack/microshift/install.sh`
+  directly on a workstation host: they install MicroShift as root and are for a
+  dedicated Linux runner or container. Local installation and test execution must
+  stay inside the container; do not create host-side command or PATH shims.
+  Label specs that cannot run on OpenShift with
   `skip-on-openshift` and report the full OpenShift results from GitHub Actions
   separately.
 
@@ -499,33 +517,34 @@ Extend existing benchmarks rather than introducing a separate framework. Example
 
 ## Commands and validation
 
-Run commands from the repository root. Use the checked-in Makefile's tool versions
-and `go.mod` instead of independently selecting newer tools.
+Run commands from the repository root inside `devbox shell`, or prefix them with
+`devbox run --`. Use the checked-in Taskfile, Devbox lockfile, and `go.mod` instead
+of independently selecting newer tools or writing one-off validation scripts.
 
 | Purpose | Command / guidance |
 | --- | --- |
 | Focused unit tests | `go test -race ./path/to/changed/package/...` (replace the path). |
-| Full unit suite | `make test` runs non-e2e packages with race detection and coverage, and invokes generation. Inspect resulting generated diffs. |
-| Go fix | `make gofix` (or `go fix ./...`) to apply standard Go fixes and modernizations on new code. |
-| Go lint | `make golint`. Format changed files first and inspect any automatic fixes. |
-| Deep-copy generation | `make generate`. |
-| CRD generation | `make manifests` (also invokes generation). |
-| Build controller | `go build -o bin/manager ./cmd/controller`. The entry point is under `cmd/controller/`. |
-| Prepare local e2e cluster | `make e2e-build` creates a KinD cluster and builds/installs Capsule. Requires Docker and the target's cluster tooling; follow with a scoped test run. |
-| Scoped local e2e | `make e2e-exec FILTER='&& !skip && scheduler'`. Replace the example label with the new feature/impacted component selection. Runs selected non-configuration tests in parallel, then selected configuration tests serially. Ensure the cluster runs the current changes. |
-| Scoped configuration e2e | `make e2e-exec-config FILTER='&& !skip && feature-label'`. Replace `feature-label` with the relevant existing label. |
-| Prepare local OpenShift e2e cluster | Follow [DEVELOPMENT.md](DEVELOPMENT.md) ("OpenShift e2e (MicroShift)"). Start a privileged systemd Ubuntu container named `msx` (published port 6443), run `docker exec msx /hack/microshift/install.sh "$TAG" "$INSTALLER_TAG"` (tags from the `MICROSHIFT_TAG_*` Makefile entries), `docker exec msx ufw allow 6443/tcp`, and copy `/var/lib/microshift/resources/kubeadmin/kubeconfig` out of the container to `/tmp/ms-kubeconfig`. Then, with `KUBECONFIG=/tmp/ms-kubeconfig` and a `podman` shim on `PATH` (`exec docker exec -i msx podman "$@"`), run `make dev-install-deps-openshift`, `make dev-setup-openshift-specifics`, and `make e2e-install-openshift`. Needs Docker with at least 8 GB of memory; setup takes several minutes, so run it in the background and poll. Verify the context before running tests. |
-| Scoped OpenShift e2e | `E2E_OPENSHIFT=true KUBECONFIG=/tmp/ms-kubeconfig make e2e-exec FILTER='&& !skip && !skip-on-openshift && feature-label'`. Replace `feature-label` with the new feature/impacted component selection; `E2E_OPENSHIFT` makes the fixtures SCC compatible. Re-run `make e2e-install-openshift` after changing controller code. |
-| OpenShift e2e cleanup | `docker rm -f msx && docker volume rm msx-containers msx-ms`, then remove `/tmp/ms-kubeconfig` and the `podman` shim. If Docker restarts, `docker start msx` and wait for the node to be `Ready`. |
-| Full e2e in GitHub Actions | `make e2e` and `make e2e-openshift` (installs MicroShift on the host and is CI only) are the full-suite CI entry points; every lane runs them as two jobs, `E2E_PHASE=parallel` and `E2E_PHASE=config`, so a lane takes setup plus the longer phase. Without `E2E_PHASE` both phases run in order on one cluster. Local execution uses the scoped commands above. `E2E_PROCS=<n>` overrides the number of parallel Ginkgo processes. |
-| Local e2e cleanup | `make e2e-destroy` after preserving observations and completing the relevant run. |
+| Full unit suite | `task test` runs non-e2e packages with race detection and coverage. Use `task verify-generated` separately to check generation drift. |
+| Go fix | `task fix` (or `go fix ./...`) to apply standard Go fixes and modernizations on new code. |
+| Go lint | `task lint`. Format changed files first and inspect any automatic fixes. |
+| Deep-copy generation | `task generate`. |
+| CRD generation | `task manifests` (also invokes generation). |
+| Build controller | `task build` builds `bin/manager` from `cmd/controller/`. |
+| Prepare local e2e cluster | `task e2e:build` creates a KinD cluster and builds/installs Capsule. Use a dedicated kubeconfig and cluster name, then follow with a scoped test run. |
+| Scoped local e2e | `task e2e FILTER='&& !skip && scheduler'` creates an isolated cluster, runs the selected parallel and serial phases, and cleans up. Replace the example label with the affected components. Use `task e2e:exec` with the same filter for an already prepared test cluster running the current changes. |
+| Scoped configuration e2e | `task e2e:exec-config FILTER='&& !skip && feature-label'`. Replace `feature-label` with the relevant existing label. |
+| Prepare local OpenShift e2e cluster | Use a privileged systemd Linux container with the locked Devbox environment and the required Docker/Podman access. Run `task e2e:build-openshift` inside it; MicroShift tags come from `Taskfile.yml`. Do not install MicroShift on the workstation or invent host-side command shims. Record runtime capability or mount-propagation blockers and the unrun suites explicitly. |
+| Scoped OpenShift e2e | Inside the dedicated Linux runner/container, run `task e2e:openshift FILTER='&& !skip && !skip-on-openshift && feature-label'`. This sets up MicroShift and the current controller, then runs the selected phases with SCC-compatible fixtures. |
+| OpenShift e2e cleanup | Preserve observations, then remove only the disposable container, volumes, and private kubeconfig created for that run. Preserve unrelated workloads. |
+| Full e2e in GitHub Actions | `task e2e` and `task e2e:openshift` are the full-suite CI entry points. Each lane runs separate jobs with `E2E_PHASE=parallel` and `E2E_PHASE=config`; without `E2E_PHASE`, both phases run in order. Local runs must pass a scoped filter. `E2E_PROCS=<n>` controls parallel Ginkgo processes. |
+| Local e2e cleanup | `task e2e:destroy` after preserving observations and completing a run against a manually prepared test cluster. |
 | Focused benchmarks | `go test ./path/to/changed/package -run '^$' -bench 'BenchmarkName' -benchmem -count=5` (replace path/name). |
-| Controller benchmarks | `make bench-controllers` runs `./internal/controllers/...` benchmarks; `BENCH_FILTER`, `BENCH_TIME`, and `BENCH_COUNT` override the defaults. |
+| Controller benchmarks | `task bench:controllers` runs `./internal/controllers/...` benchmarks; `BENCH_FILTER`, `BENCH_TIME`, and `BENCH_COUNT` override the defaults. |
 | Existing benchmark examples | `go test ./pkg/tenant ./internal/controllers/resources -run '^$' -bench . -benchmem -count=5`. |
-| Regenerate mocks | `make mocks` regenerates `internal/mocks/client/mock.go` with mockgen; do not hand-edit it. |
-| License headers | `make license-headers` applies the copyright/SPDX headers via the configured tool. |
-| Existing chart checks | `make helm-lint`; use `make helm-test` for installation behavior. Running existing checks does not require adding chart tests. |
-| Chart schema | `make helm-schema` when the values schema needs updating. |
+| Regenerate mocks | `task mocks` regenerates `internal/mocks/client/mock.go` with mockgen; do not hand-edit it. |
+| License headers | `task license-headers` applies the copyright/SPDX headers via the configured tool. |
+| Existing chart checks | `task helm:lint`; use `task helm:test` for installation behavior. Running existing checks does not require adding chart tests. |
+| Chart schema | `task helm:schema` when the values schema needs updating. |
 | Diff hygiene | `git diff --check` and review the full diff, including new files. |
 
 Do not use `go test ./...` as a unit-only shortcut: `e2e/` contains a suite that uses
@@ -624,3 +643,5 @@ execution paths, and preserves isolation/API contracts. Assess performance impac
 for every admission change and supply the required evidence. Explain any necessary
 departure from the rules API approach. Complete the self-review and iteration loop
 above, including the scalability, performance, and security assessments.
+For documentation-relevant changes, also provide the dedicated website PR link;
+report any blocker explicitly rather than silently omitting the documentation.

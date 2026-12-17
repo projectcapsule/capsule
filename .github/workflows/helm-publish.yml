@@ -1,6 +1,6 @@
 name: Publish charts
-permissions: read-all
-
+permissions:
+  contents: read
 on:
   push:
     tags:
@@ -23,15 +23,15 @@ jobs:
         id: extract_version
         run: |
           GIT_TAG=${GITHUB_REF##*/}
-          VERSION=${GIT_TAG##*v}
-          echo "version=$(echo $VERSION)" >> $GITHUB_OUTPUT
+          VERSION=${GIT_TAG#v}
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
       - name: Publish Helm chart
         uses: stefanprodan/helm-gh-pages@0ad2bb377311d61ac04ad9eb6f252fb68e207260 # v1.7.0
         with:
           token: "${{ secrets.HELM_CHARTS_PUSH_TOKEN }}"
           linting: off
-          chart_version: ${{ steps.extract_version.outputs.version }}
           app_version: ${{ steps.extract_version.outputs.version }}
+          chart_version: ${{ steps.extract_version.outputs.version }}
           charts_dir: charts
           charts_url: https://${{ github.repository_owner }}.github.io/charts
           owner: ${{ github.repository_owner }}
@@ -39,49 +39,15 @@ jobs:
           branch: gh-pages
           commit_username: ${{ github.actor }}
   publish-helm-oci:
-    runs-on: ubuntu-26.04
     permissions:
-      contents: write
-      id-token: write
+      contents: read
       packages: write
-    outputs:
-      chart-digest: ${{ steps.helm_publish.outputs.digest }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-      - name: "Extract Version"
-        id: extract_version
-        run: |
-          GIT_TAG=${GITHUB_REF##*/}
-          VERSION=${GIT_TAG##*v}
-          echo "version=$(echo $VERSION)" >> $GITHUB_OUTPUT
-      - name: Helm | Publish
-        id: helm_publish
-        uses: peak-scale/github-actions/helm-oci-chart@a441cca016861c546ab7e065277e40ce41a3eb84 # v0.2.0
-        with:
-          registry: ghcr.io
-          repository: ${{ github.repository_owner }}/charts
-          name: "capsule"
-          version: ${{ steps.extract_version.outputs.version }}
-          app-version: ${{ steps.extract_version.outputs.version }}
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
-          update-dependencies: 'true' # Defaults to false
-          sign-image: 'true'
-          signature-repository: ghcr.io/${{ github.repository_owner }}/charts/capsule
-  helm-provenance:
-    needs: publish-helm-oci
-    permissions:
-      id-token: write   # To sign the provenance.
-      packages: write   # To upload assets to release.
-      actions: read     # To read the workflow path.
-    # NOTE: The container generator workflow is not officially released as GA.
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0 # zizmor: ignore[unpinned-uses]
+      id-token: write
+      attestations: write
+    uses: projectcapsule/github-actions/.github/workflows/release-helm.yml@0d1ac31880779ee0db1764e9bff77400d1a51dd9
     with:
+      chart-name: capsule
+      chart-path: charts/capsule
       image: ghcr.io/${{ github.repository_owner }}/charts/capsule
-      digest: "${{ needs.publish-helm-oci.outputs.chart-digest }}"
-      registry-username: ${{ github.actor }}
-    secrets:
-      registry-password: ${{ secrets.GITHUB_TOKEN }}
+      update-dependencies: true
+      sign-image: true

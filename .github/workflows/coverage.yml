@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - name: Check secret
         id: checksecret
-        uses: $/.github/actions/exists
+        uses: projectcapsule/github-actions/exists@0d1ac31880779ee0db1764e9bff77400d1a51dd9
         with:
           value: ${{ secrets.FOSSA_API_KEY }}
       - name: "Run FOSSA Scan"
@@ -55,9 +55,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: 'go.mod'
+      - uses: ./.github/actions/setup
       - name: Run Gosec Security Scanner
         uses: securego/gosec@5eb1d104ef85ff2c905c877eb600e8c1dee33a22 # v2.30.0
         with:
@@ -76,19 +74,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: 'go.mod'
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
-      - name: Prepare chart tests
-        run: helm dependency build charts/capsule
+      - uses: ./.github/actions/setup
       - name: Unit Test
-        run: make test
+        run: devbox run -- task test
       - name: Check controller benchmark fixtures
-        run: go test -race ./internal/controllers/... -run '^$' -bench '^BenchmarkController' -benchtime=1x
+        run: devbox run -- task bench:controllers BENCH_TIME=1x BENCH_COUNT=1 -- -race
       - name: Check secret
         id: checksecret
-        uses: $/.github/actions/exists
+        uses: projectcapsule/github-actions/exists@0d1ac31880779ee0db1764e9bff77400d1a51dd9
         with:
           value: ${{ secrets.CODECOV_TOKEN }}
       - name: Upload Report to Codecov
