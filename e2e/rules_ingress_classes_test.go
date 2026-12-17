@@ -46,13 +46,13 @@ func ingressProfileRule(profile string, body *rules.NamespaceRuleBodyNamespace) 
 	return &rules.NamespaceRuleBodyTenant{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{classNamespaceProfile: profile}}, NamespaceRuleBodyNamespace: body}
 }
 
-func newIngressProfileFixture(build func(string) []*rules.NamespaceRuleBodyTenant) *ingressProfileFixture {
+func newIngressProfileFixture(build func(string) []*rules.NamespaceRuleBodyTenant, gatewayResources ...string) *ingressProfileFixture {
 	GinkgoHelper()
 	f := &ingressProfileFixture{ctx: context.Background()}
 	prefix := "e2e-class-" + rand.String(7)
 	role := &rbacv1.ClusterRole{Name: prefix, Labels: map[string]string{"env": "e2e"}, Rules: []rbacv1.PolicyRule{
 		{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, Verbs: []string{"get", "list", "create", "update", "patch", "delete"}},
-		{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"gateways"}, Verbs: []string{"get", "list", "create", "update", "patch", "delete"}},
+		{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: append([]string{"gateways"}, gatewayResources...), Verbs: []string{"get", "list", "create", "update", "patch", "delete"}},
 	}}
 	Expect(k8sClient.Create(f.ctx, role)).To(Succeed())
 	DeferCleanup(func() {
@@ -459,5 +459,4 @@ var _ = Describe("Ingress and Gateway class namespace profiles", Label("tenant",
 			f.deny(0, ingressProfileObject(kind, denied.Name, "denied-"+rand.String(6), f.tenants[0].Name+"-blocked"), "denied")
 		}
 	})
-
 })

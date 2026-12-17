@@ -98,6 +98,12 @@ func (r *clusterCustomQuotaClaimController) Reconcile(ctx context.Context, reque
 		return reconcile.Result{}, err
 	}
 
+	// Foreground deletion keeps the quota visible until its dependents are gone.
+	// Do not recreate its ledger while the garbage collector is removing it.
+	if instance.DeletionTimestamp != nil {
+		return reconcile.Result{}, nil
+	}
+
 	patchHelper, err := patch.NewHelper(instance, r.Client)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -105,8 +111,8 @@ func (r *clusterCustomQuotaClaimController) Reconcile(ctx context.Context, reque
 
 	ledger, err := r.ensureQuotaLedger(ctx, instance)
 	if err != nil {
-		if instance.DeletionTimestamp != nil || shouldIgnoreLedgerEnsureError(err) {
-			log.V(4).Info("skipping QuantityLedger ensure because CustomQuota or namespace is terminating",
+		if shouldIgnoreLedgerEnsureError(err) {
+			log.V(4).Info("skipping QuantityLedger ensure because namespace is terminating or gone",
 				"customQuota", request.String(),
 				"error", err,
 			)

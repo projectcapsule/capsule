@@ -86,6 +86,12 @@ func (r *Controller) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		return ctrl.Result{}, err
 	}
 
+	// Foreground deletion keeps the quota visible until its dependents are gone.
+	// Let garbage collection remove the ledger and projected ResourceQuotas.
+	if instance.DeletionTimestamp != nil {
+		return ctrl.Result{}, nil
+	}
+
 	status, initialized, err := r.reconcile(ctx, instance)
 	if status == nil {
 		status = instance.Status.DeepCopy()

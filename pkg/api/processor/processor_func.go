@@ -4,10 +4,14 @@
 package processor
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -20,9 +24,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
+	clt "github.com/projectcapsule/capsule/pkg/runtime/client"
 	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
 	"github.com/projectcapsule/capsule/pkg/runtime/ssa"
 )
@@ -40,6 +46,10 @@ func (p *Processor) Reconcile(
 	}
 
 	log.V(5).Info("starting pruning items", "present", len(*processed))
+
+	if itemErrors := p.migrateGeneratorOrigins(ctx, c, processed, acc, opts); itemErrors > 0 {
+		return fmt.Errorf("migrating of %d resources failed", itemErrors)
+	}
 
 	if itemErrors := p.pruneProcessedItems(ctx, log, c, processed, acc, opts); itemErrors > 0 {
 		return fmt.Errorf("pruning of %d resources failed", itemErrors)
@@ -94,6 +104,10 @@ func (p *Processor) ReconcileNamespace(
 
 	if err := opts.Sources.ValidateTargets(scoped); err != nil {
 		return processed, err
+	}
+
+	if itemErrors := p.migrateGeneratorOrigins(ctx, c, &processed, scoped, opts); itemErrors > 0 {
+		return processed, fmt.Errorf("migrating of %d resources failed", itemErrors)
 	}
 
 	if itemErrors := p.applyAccumulatedItems(ctx, log, c, &processed, scoped, opts); itemErrors > 0 {
@@ -183,7 +197,7 @@ func (p *Processor) pruneProcessedItems(
 
 			key, _ := gvk.KeyFromUnstructured(obj)
 			key.Version = ""
-			departing[key] = append(departing[key], opts.FieldOwnerPrefix+"/"+item.FieldOwner(""))
+			departing[key] = append(departing[key], item.FieldManager(opts.FieldOwnerPrefix))
 		}
 
 		pending = append(pending, pendingPrune{item: item, obj: obj})
@@ -222,7 +236,7 @@ func (p *Processor) pruneProcessedItem(
 	itemErrors *int,
 ) bool {
 	if item.Policy != nil && item.Policy.ShouldOrphan() {
-		fieldOwner := opts.FieldOwnerPrefix + "/" + item.FieldOwner("")
+		fieldOwner := item.FieldManager(opts.FieldOwnerPrefix)
 
 		err := p.resourceManager().Orphan(ctx, c, obj, fieldOwner, opts.Owner, departing...)
 		if !failAndRecord(processed, itemErrors, item, "orphaning failed for item: ", err) {
@@ -238,7 +252,7 @@ func (p *Processor) pruneProcessedItem(
 
 	log.V(4).Info("pruning resources", "Kind", item.Kind, "Name", item.Name, "Namespace", item.Namespace)
 
-	fieldOwner := opts.FieldOwnerPrefix + "/" + item.FieldOwner("")
+	fieldOwner := item.FieldManager(opts.FieldOwnerPrefix)
 
 	_, err := p.Prune(ctx, c, obj, fieldOwner, &item, opts.Owner)
 	if failAndRecord(processed, itemErrors, item, "pruning failed for item: ", err) {
@@ -259,7 +273,7 @@ func (p *Processor) disownProcessedItem(
 	obj *unstructured.Unstructured,
 	itemErrors *int,
 ) {
-	fieldOwner := opts.FieldOwnerPrefix + "/" + item.FieldOwner("")
+	fieldOwner := item.FieldManager(opts.FieldOwnerPrefix)
 
 	err := p.resourceManager().Disown(ctx, c, obj, fieldOwner, opts.Owner)
 	if err != nil {
@@ -366,7 +380,7 @@ func (p *Processor) applyAccumulatorObject(
 	healthApplied *bool,
 	healthTargets appliedHealthTargets,
 ) bool {
-	fieldOwner := opts.FieldOwnerPrefix + "/" + item.Resource.FieldOwner("")
+	fieldOwner := item.Resource.FieldManager(opts.FieldOwnerPrefix)
 
 	terminating, namespace, err := p.isNamespaceTerminatingForObject(ctx, obj.Object, terminatingNamespaces)
 	if err != nil {
@@ -744,4 +758,1386 @@ func appliedHealthReference(result ssa.ApplyResult, previous *meta.ResourceHealt
 	digest := sha256.Sum256([]byte(string(result.UID) + "/" + result.ContentVersion))
 
 	return &meta.ResourceHealthReference{UID: result.UID, Generation: result.Generation, Digest: hex.EncodeToString(digest[:])}
+}
+
+func generatorOriginSuffix(origin string) (string, int, bool) {
+	genIdx := strings.Index(origin, "/generator-")
+	if genIdx <= 0 {
+		return "", 0, false
+	}
+
+	rest := origin[genIdx+len("/generator-"):]
+	dashIdx := strings.IndexByte(rest, '-')
+
+	if dashIdx <= 0 || dashIdx == len(rest)-1 {
+		return "", 0, false
+	}
+
+	if _, err := strconv.Atoi(rest[:dashIdx]); err != nil {
+		return "", 0, false
+	}
+
+	suffix, err := strconv.Atoi(rest[dashIdx+1:])
+	if err != nil || suffix < 0 {
+		return "", 0, false
+	}
+
+	return origin[:genIdx+len("/generator-")+dashIdx+1], suffix, true
+}
+
+func managedFieldsDedupKey(entry metav1.ManagedFieldsEntry) (string, metav1.ManagedFieldsOperationType, string, string) {
+	apiVersion := ""
+	if entry.Operation == metav1.ManagedFieldsOperationUpdate {
+		apiVersion = entry.APIVersion
+	}
+
+	return entry.Manager, entry.Operation, entry.Subresource, apiVersion
+}
+
+func mergeCollidingManagedFieldEntry(
+	existing metav1.ManagedFieldsEntry,
+	incoming metav1.ManagedFieldsEntry,
+) (metav1.ManagedFieldsEntry, error) {
+	if existing.APIVersion != incoming.APIVersion {
+		return metav1.ManagedFieldsEntry{}, fmt.Errorf(
+			"colliding field manager %q spans incompatible API versions (%q vs %q)",
+			incoming.Manager, existing.APIVersion, incoming.APIVersion,
+		)
+	}
+
+	if existing.FieldsType != "FieldsV1" || incoming.FieldsType != "FieldsV1" || existing.FieldsV1 == nil || incoming.FieldsV1 == nil {
+		return metav1.ManagedFieldsEntry{}, fmt.Errorf(
+			"colliding field manager %q lacks mergeable FieldsV1 ownership sets",
+			incoming.Manager,
+		)
+	}
+
+	var lhs, rhs fieldpath.Set
+
+	if err := lhs.FromJSON(existing.FieldsV1.GetRawReader()); err != nil {
+		return metav1.ManagedFieldsEntry{}, fmt.Errorf(
+			"decoding existing FieldsV1 for colliding manager %q: %w",
+			incoming.Manager, err,
+		)
+	}
+
+	if err := rhs.FromJSON(incoming.FieldsV1.GetRawReader()); err != nil {
+		return metav1.ManagedFieldsEntry{}, fmt.Errorf(
+			"decoding incoming FieldsV1 for colliding manager %q: %w",
+			incoming.Manager, err,
+		)
+	}
+
+	rawUnion, err := lhs.Union(&rhs).ToJSON()
+	if err != nil {
+		return metav1.ManagedFieldsEntry{}, fmt.Errorf(
+			"encoding merged FieldsV1 union for colliding manager %q: %w",
+			incoming.Manager, err,
+		)
+	}
+
+	merged := incoming
+	if merged.Time == nil {
+		merged.Time = existing.Time
+	}
+
+	merged.FieldsV1 = metav1.NewFieldsV1(string(rawUnion))
+
+	return merged, nil
+}
+
+func (p *Processor) renameFieldManagersInPlace(
+	ctx context.Context,
+	c client.Client,
+	target *unstructured.Unstructured,
+	batch *targetMigrationBatch,
+	validator *migrationStatusValidator,
+) error {
+	if batch == nil || len(batch.renames) == 0 {
+		return nil
+	}
+
+	actual := &unstructured.Unstructured{}
+	actual.SetGroupVersionKind(target.GroupVersionKind())
+	actual.SetName(target.GetName())
+	actual.SetNamespace(target.GetNamespace())
+
+	attempt := 0
+
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		attempt++
+
+		if err := c.Get(ctx, client.ObjectKeyFromObject(actual), actual); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+
+		renames := batch.renames
+
+		if attempt > 1 || (validator != nil && validator.readStatus != nil) {
+			revalidated, done, err := p.revalidateBatchRenames(ctx, actual, batch, attempt > 1, validator)
+			if err != nil {
+				return err
+			}
+
+			if done {
+				return nil
+			}
+
+			renames = revalidated
+		}
+
+		fields := actual.GetManagedFields()
+		changed := false
+
+		for i := range fields {
+			if next, ok := renames[fields[i].Manager]; ok && next != fields[i].Manager {
+				fields[i].Manager = next
+				changed = true
+			}
+		}
+
+		if !changed {
+			return nil
+		}
+
+		type managerKey struct {
+			manager     string
+			operation   metav1.ManagedFieldsOperationType
+			subresource string
+			apiVersion  string
+		}
+
+		deduped := make([]metav1.ManagedFieldsEntry, 0, len(fields))
+		seen := make(map[managerKey]int, len(fields))
+
+		for i := range fields {
+			mgr, op, sub, ver := managedFieldsDedupKey(fields[i])
+
+			mk := managerKey{
+				manager:     mgr,
+				operation:   op,
+				subresource: sub,
+				apiVersion:  ver,
+			}
+
+			if prevIdx, exists := seen[mk]; exists {
+				mergedEntry, mergeErr := mergeCollidingManagedFieldEntry(deduped[prevIdx], fields[i])
+				if mergeErr != nil {
+					return mergeErr
+				}
+
+				deduped[prevIdx] = mergedEntry
+
+				continue
+			}
+
+			seen[mk] = len(deduped)
+			deduped = append(deduped, fields[i])
+		}
+
+		rawPatch, err := clt.JSONPatchesToRawPatch([]clt.JSONPatch{
+			{Operation: clt.JSONPatchReplace, Path: "/metadata/resourceVersion", Value: actual.GetResourceVersion()},
+			{Operation: clt.JSONPatchReplace, Path: "/metadata/managedFields", Value: deduped},
+		})
+		if err != nil {
+			return err
+		}
+
+		err = c.Patch(
+			ctx,
+			actual,
+			client.RawPatch(types.JSONPatchType, rawPatch),
+			client.FieldOwner(meta.ResourceControllerFieldOwnerPrefix()),
+		)
+
+		return client.IgnoreNotFound(err)
+	})
+}
+
+type migrationStatusValidator struct {
+	processor        *Processor
+	readStatus       func(context.Context) (meta.ProcessedItems, error)
+	fieldOwnerPrefix string
+	accByTarget      map[string]Accumulator
+	itemsByTarget    map[string]meta.ProcessedItems
+	loaded           bool
+	notFound         bool
+}
+
+func newMigrationStatusValidator(p *Processor, acc Accumulator, opts ProcessorOptions) *migrationStatusValidator {
+	if opts.ReadStatus == nil {
+		return nil
+	}
+
+	accByTarget := make(map[string]Accumulator, len(acc))
+
+	for k, item := range acc {
+		if item == nil {
+			continue
+		}
+
+		if _, _, ok := generatorOriginSuffix(item.Resource.Origin); !ok {
+			continue
+		}
+
+		tKey := p.canonicalResourceIDKey(item.Resource, false)
+		sub := accByTarget[tKey]
+
+		if sub == nil {
+			sub = make(Accumulator, 2)
+			accByTarget[tKey] = sub
+		}
+
+		sub[k] = item
+	}
+
+	return &migrationStatusValidator{
+		processor:        p,
+		readStatus:       opts.ReadStatus,
+		fieldOwnerPrefix: opts.FieldOwnerPrefix,
+		accByTarget:      accByTarget,
+	}
+}
+
+func (v *migrationStatusValidator) load(ctx context.Context, forceRefresh bool) error {
+	if v.loaded && !forceRefresh {
+		return nil
+	}
+
+	latestItems, err := v.readStatus(ctx)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			v.loaded = true
+			v.notFound = true
+			v.itemsByTarget = nil
+
+			return nil
+		}
+
+		return err
+	}
+
+	byTarget := make(map[string]meta.ProcessedItems, len(latestItems))
+
+	for i := range latestItems {
+		if _, _, ok := generatorOriginSuffix(latestItems[i].Origin); !ok {
+			continue
+		}
+
+		tKey := v.processor.canonicalTargetKey(latestItems[i])
+		byTarget[tKey] = append(byTarget[tKey], latestItems[i])
+	}
+
+	v.itemsByTarget = byTarget
+	v.notFound = false
+	v.loaded = true
+
+	return nil
+}
+
+func (v *migrationStatusValidator) recomputeTargetRenames(
+	ctx context.Context,
+	targetKey string,
+	liveMgrs map[string]struct{},
+	forceRefresh bool,
+) (map[string]string, bool, error) {
+	if err := v.load(ctx, forceRefresh); err != nil {
+		return nil, false, err
+	}
+
+	if v.notFound {
+		return nil, true, nil
+	}
+
+	targetItems := append(meta.ProcessedItems(nil), v.itemsByTarget[targetKey]...)
+	if len(targetItems) == 0 {
+		return nil, true, nil
+	}
+
+	targetAcc := v.accByTarget[targetKey]
+	liveByTarget := map[string]map[string]struct{}{
+		targetKey: liveMgrs,
+	}
+	targetItems = v.processor.deduplicateAliasedGeneratorItems(targetItems, targetAcc, v.fieldOwnerPrefix, liveByTarget)
+	targetItems = v.processor.filterUnappliedBridgeItemsWithLive(targetItems, targetAcc, v.fieldOwnerPrefix, liveByTarget)
+	freshPlans := v.processor.collectGeneratorMigrationPlans(targetItems, targetAcc, v.fieldOwnerPrefix, liveByTarget)
+	recomputed := make(map[string]string, len(freshPlans))
+
+	for _, fp := range freshPlans {
+		if fp.needsRename {
+			recomputed[fp.oldOwner] = fp.newOwner
+		}
+	}
+
+	return recomputed, len(recomputed) == 0, nil
+}
+
+func isBatchChainCompletedOnLive(batch *targetMigrationBatch, liveMgrs map[string]struct{}) bool {
+	if len(batch.plans) == 0 {
+		return false
+	}
+
+	for _, plan := range batch.plans {
+		_, srcOwned := liveMgrs[plan.oldOwner]
+		_, isAlsoDst := batch.dstOwners[plan.oldOwner]
+
+		if srcOwned && !isAlsoDst {
+			return false
+		}
+
+		if _, dstOwned := liveMgrs[plan.newOwner]; !dstOwned {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isBatchExpectedPreMigrationLive(batch *targetMigrationBatch, liveMgrs map[string]struct{}) bool {
+	for _, plan := range batch.plans {
+		if _, srcOwned := liveMgrs[plan.oldOwner]; !srcOwned {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (p *Processor) revalidateBatchRenames(
+	ctx context.Context,
+	actual *unstructured.Unstructured,
+	batch *targetMigrationBatch,
+	isRetry bool,
+	validator *migrationStatusValidator,
+) (map[string]string, bool, error) {
+	liveMgrs := make(map[string]struct{}, len(actual.GetManagedFields()))
+	for _, mf := range actual.GetManagedFields() {
+		liveMgrs[mf.Manager] = struct{}{}
+	}
+
+	if isBatchChainCompletedOnLive(batch, liveMgrs) {
+		return nil, true, nil
+	}
+
+	if validator != nil && validator.readStatus != nil {
+		forceRefresh := isRetry || !isBatchExpectedPreMigrationLive(batch, liveMgrs)
+
+		return validator.recomputeTargetRenames(ctx, batch.targetKey, liveMgrs, forceRefresh)
+	}
+
+	return batch.renames, false, nil
+}
+
+type generatorMigrationKey struct {
+	gvkKey    string
+	namespace string
+	tenant    string
+	prefix    string
+}
+
+type indexedOldGenerator struct {
+	idx    int
+	suffix int
+	live   bool
+}
+
+type indexedNewGenerator struct {
+	item   *AccumulatorItem
+	suffix int
+}
+
+type generatorMigrationPlan struct {
+	idx         int
+	dstResource gvk.ResourceID
+	oldOwner    string
+	newOwner    string
+	needsBridge bool
+	needsRename bool
+}
+
+type targetMigrationBatch struct {
+	targetKey     string
+	sampleIdx     int
+	renames       map[string]string
+	dstOwners     map[string]struct{}
+	plans         []generatorMigrationPlan
+	deferredPlans []generatorMigrationPlan
+}
+
+func (p *Processor) isOldGeneratorLive(
+	item meta.ObjectReferenceStatus,
+	fieldOwnerPrefix string,
+	liveByTarget map[string]map[string]struct{},
+) bool {
+	if liveByTarget != nil {
+		if mgrs, inspected := liveByTarget[p.canonicalTargetKey(item)]; inspected {
+			_, owns := mgrs[item.FieldManager(fieldOwnerPrefix)]
+
+			return owns
+		}
+	}
+
+	return item.Created || !item.LastApply.IsZero()
+}
+
+func selectOldGeneratorsForPairing(oldList []indexedOldGenerator, limit int) []indexedOldGenerator {
+	slices.SortFunc(oldList, func(a, b indexedOldGenerator) int {
+		return cmp.Compare(a.suffix, b.suffix)
+	})
+
+	if len(oldList) <= limit {
+		return oldList
+	}
+
+	liveCount := 0
+
+	for _, entry := range oldList {
+		if entry.live {
+			liveCount++
+		}
+	}
+
+	if liveCount == 0 || liveCount == len(oldList) {
+		return oldList[:limit]
+	}
+
+	selected := make([]indexedOldGenerator, 0, limit)
+
+	for _, entry := range oldList {
+		if entry.live && len(selected) < limit {
+			selected = append(selected, entry)
+		}
+	}
+
+	for _, entry := range oldList {
+		if !entry.live && len(selected) < limit {
+			selected = append(selected, entry)
+		}
+	}
+
+	slices.SortFunc(selected, func(a, b indexedOldGenerator) int {
+		return cmp.Compare(a.suffix, b.suffix)
+	})
+
+	return selected
+}
+
+func isCanonicalOldSuffixLayout(oldList []indexedOldGenerator) bool {
+	slices.SortFunc(oldList, func(a, b indexedOldGenerator) int {
+		return cmp.Compare(a.suffix, b.suffix)
+	})
+
+	for i := range oldList {
+		if oldList[i].suffix != i {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (p *Processor) collectGeneratorMigrationPlans(
+	processed meta.ProcessedItems,
+	acc Accumulator,
+	fieldOwnerPrefix string,
+	liveByTarget map[string]map[string]struct{},
+) []generatorMigrationPlan {
+	oldGroups := make(map[generatorMigrationKey][]indexedOldGenerator)
+	hasStale := false
+
+	for i := range processed {
+		prefix, suffix, ok := generatorOriginSuffix(processed[i].Origin)
+		if !ok {
+			continue
+		}
+
+		if !hasStale && acc[processed[i].GetKey("")] == nil {
+			hasStale = true
+		}
+
+		mk := generatorMigrationKey{
+			gvkKey:    p.canonicalTargetKey(processed[i]),
+			namespace: processed[i].Namespace,
+			tenant:    processed[i].Tenant,
+			prefix:    prefix,
+		}
+		oldGroups[mk] = append(oldGroups[mk], indexedOldGenerator{
+			idx:    i,
+			suffix: suffix,
+			live:   p.isOldGeneratorLive(processed[i], fieldOwnerPrefix, liveByTarget),
+		})
+	}
+
+	if len(oldGroups) == 0 {
+		return nil
+	}
+
+	newGroups := make(map[generatorMigrationKey][]indexedNewGenerator, len(oldGroups))
+	hasGainedOrNonCanonical := false
+
+	for _, item := range acc {
+		if item == nil {
+			continue
+		}
+
+		prefix, suffix, ok := generatorOriginSuffix(item.Resource.Origin)
+		if !ok {
+			continue
+		}
+
+		mk := generatorMigrationKey{
+			gvkKey:    p.canonicalResourceIDKey(item.Resource, false),
+			namespace: item.Resource.Namespace,
+			tenant:    item.Resource.Tenant,
+			prefix:    prefix,
+		}
+		if _, tracked := oldGroups[mk]; !tracked {
+			continue
+		}
+
+		newGroups[mk] = append(newGroups[mk], indexedNewGenerator{item: item, suffix: suffix})
+	}
+
+	if !hasStale {
+		for mk, oldList := range oldGroups {
+			if len(newGroups[mk]) > len(oldList) || !isCanonicalOldSuffixLayout(oldList) {
+				hasGainedOrNonCanonical = true
+
+				break
+			}
+		}
+
+		if !hasGainedOrNonCanonical {
+			return nil
+		}
+	}
+
+	var plans []generatorMigrationPlan
+
+	for mk, oldList := range oldGroups {
+		newList := newGroups[mk]
+		if len(newList) == 0 {
+			continue
+		}
+
+		slices.SortFunc(newList, func(a, b indexedNewGenerator) int {
+			return cmp.Compare(a.suffix, b.suffix)
+		})
+
+		limit := min(len(oldList), len(newList))
+		pairedOld := selectOldGeneratorsForPairing(oldList, limit)
+
+		for j := range limit {
+			oldEntry := pairedOld[j]
+			oldItem := processed[oldEntry.idx]
+			dst := newList[j].item
+
+			if oldItem.ResourceID == dst.Resource {
+				continue
+			}
+
+			oldOwner := oldItem.FieldManager(fieldOwnerPrefix)
+			newOwner := dst.Resource.FieldManager(fieldOwnerPrefix)
+
+			plans = append(plans, generatorMigrationPlan{
+				idx:         oldEntry.idx,
+				dstResource: dst.Resource,
+				oldOwner:    oldOwner,
+				newOwner:    newOwner,
+				needsBridge: oldEntry.live,
+				needsRename: oldEntry.live && oldOwner != newOwner,
+			})
+		}
+	}
+
+	slices.SortFunc(plans, func(a, b generatorMigrationPlan) int {
+		return cmp.Compare(a.idx, b.idx)
+	})
+
+	return plans
+}
+
+func isConditionProtected(cond meta.ObjectReferenceStatusCondition) bool {
+	if cond.Policy != nil {
+		return cond.Policy.IsProtected()
+	}
+
+	return cond.Created
+}
+
+func publishMigrationBridge(
+	ctx context.Context,
+	processed *meta.ProcessedItems,
+	plans []generatorMigrationPlan,
+	forcePublish bool,
+	publish func(context.Context, meta.ProcessedItems) error,
+) error {
+	if publish == nil {
+		return nil
+	}
+
+	bridge := make(meta.ProcessedItems, len(*processed), len(*processed)+len(plans))
+	copy(bridge, *processed)
+
+	indexByID := make(map[gvk.ResourceID]int, len(bridge)+len(plans))
+	for i := range bridge {
+		if _, exists := indexByID[bridge[i].ResourceID]; !exists {
+			indexByID[bridge[i].ResourceID] = i
+		}
+	}
+
+	added := false
+
+	for _, plan := range plans {
+		if !plan.needsBridge {
+			continue
+		}
+
+		added = true
+		bridged := (*processed)[plan.idx]
+		bridged.ResourceID = plan.dstResource
+
+		if idx, exists := indexByID[bridged.ResourceID]; exists {
+			existing := bridge[idx]
+			existingApplied := existing.Created || !existing.LastApply.IsZero()
+
+			// Preserve a live overlapping source owner's applied state and stronger
+			// protection snapshot while the pre-rename authorization bridge is active.
+			if existingApplied && isConditionProtected(existing.ObjectReferenceStatusCondition) && !isConditionProtected(bridged.ObjectReferenceStatusCondition) {
+				continue
+			}
+
+			if existingApplied && !bridged.Created && bridged.LastApply.IsZero() {
+				continue
+			}
+
+			bridge[idx].ObjectReferenceStatusCondition = bridged.ObjectReferenceStatusCondition
+
+			continue
+		}
+
+		indexByID[bridged.ResourceID] = len(bridge)
+		bridge = append(bridge, bridged)
+	}
+
+	if !added && !forcePublish {
+		return nil
+	}
+
+	return publish(ctx, bridge)
+}
+
+type migrationGroupSummary struct {
+	hasStale     bool
+	hasInAcc     bool
+	oldCount     int
+	newCount     int
+	hasApplied   bool
+	hasUnapplied bool
+	suffixes     []int
+}
+
+func (gs *migrationGroupSummary) hasNonCanonicalLayout() bool {
+	if gs == nil || len(gs.suffixes) == 0 {
+		return false
+	}
+
+	slices.Sort(gs.suffixes)
+
+	for i, s := range gs.suffixes {
+		if s != i {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (gs *migrationGroupSummary) requiresLiveInspection() bool {
+	if gs == nil || gs.newCount <= 0 {
+		return false
+	}
+
+	if !gs.hasStale && gs.newCount <= gs.oldCount && !gs.hasNonCanonicalLayout() {
+		return false
+	}
+
+	if gs.hasInAcc {
+		return true
+	}
+
+	return gs.hasUnapplied || gs.oldCount > gs.newCount
+}
+
+func (p *Processor) collectLiveInspectionTargets(
+	processed meta.ProcessedItems,
+	acc Accumulator,
+) map[string]int {
+	groups := make(map[generatorMigrationKey]*migrationGroupSummary)
+
+	for i := range processed {
+		item := processed[i]
+
+		prefix, suffix, ok := generatorOriginSuffix(item.Origin)
+		if !ok {
+			continue
+		}
+
+		mk := generatorMigrationKey{
+			gvkKey:    p.canonicalTargetKey(item),
+			namespace: item.Namespace,
+			tenant:    item.Tenant,
+			prefix:    prefix,
+		}
+
+		gs := groups[mk]
+		if gs == nil {
+			gs = &migrationGroupSummary{}
+			groups[mk] = gs
+		}
+
+		gs.oldCount++
+		gs.suffixes = append(gs.suffixes, suffix)
+
+		applied := item.Created || !item.LastApply.IsZero()
+		if applied {
+			gs.hasApplied = true
+		} else {
+			gs.hasUnapplied = true
+		}
+
+		if acc[item.GetKey("")] == nil {
+			gs.hasStale = true
+		} else {
+			gs.hasInAcc = true
+		}
+	}
+
+	for _, item := range acc {
+		if item == nil {
+			continue
+		}
+
+		prefix, _, ok := generatorOriginSuffix(item.Resource.Origin)
+		if !ok {
+			continue
+		}
+
+		mk := generatorMigrationKey{
+			gvkKey:    p.canonicalResourceIDKey(item.Resource, false),
+			namespace: item.Resource.Namespace,
+			tenant:    item.Resource.Tenant,
+			prefix:    prefix,
+		}
+		if gs := groups[mk]; gs != nil {
+			gs.newCount++
+		}
+	}
+
+	candidateTargets := make(map[string]int)
+
+	for i := range processed {
+		item := processed[i]
+
+		prefix, _, ok := generatorOriginSuffix(item.Origin)
+		if !ok {
+			continue
+		}
+
+		gs := groups[generatorMigrationKey{
+			gvkKey:    p.canonicalTargetKey(item),
+			namespace: item.Namespace,
+			tenant:    item.Tenant,
+			prefix:    prefix,
+		}]
+		if !gs.requiresLiveInspection() {
+			continue
+		}
+
+		targetKey := p.canonicalTargetKey(item)
+		if _, seen := candidateTargets[targetKey]; !seen {
+			candidateTargets[targetKey] = i
+		}
+	}
+
+	return candidateTargets
+}
+
+func (p *Processor) canonicalResourceIDKey(ref gvk.ResourceID, clusterScoped bool) string {
+	var mapper k8smeta.RESTMapper
+	if p != nil {
+		mapper = p.Mapper
+	}
+
+	return gvk.PhysicalResourceKey(mapper, ref, clusterScoped)
+}
+
+func (p *Processor) canonicalTargetKey(item meta.ObjectReferenceStatus) string {
+	return p.canonicalResourceIDKey(item.ResourceID, item.ClusterScoped)
+}
+
+type liveTargetSnapshot struct {
+	managers      map[string]map[string]struct{}
+	objects       map[string]*unstructured.Unstructured
+	liveProtected map[string]bool
+}
+
+func (p *Processor) fetchLiveTargetManagers(
+	ctx context.Context,
+	c client.Client,
+	processed *meta.ProcessedItems,
+	candidateTargets map[string]int,
+	itemErrors *int,
+) (liveTargetSnapshot, bool) {
+	snap := liveTargetSnapshot{
+		managers:      make(map[string]map[string]struct{}, len(candidateTargets)),
+		objects:       make(map[string]*unstructured.Unstructured, len(candidateTargets)),
+		liveProtected: make(map[string]bool, len(candidateTargets)),
+	}
+
+	for targetKey, sampleIdx := range candidateTargets {
+		sample := (*processed)[sampleIdx]
+
+		obj, err := p.objectForProcessedItem(sample)
+		if err != nil {
+			_ = failAndRecord(processed, itemErrors, sample, "resolving resource scope failed: ", err)
+
+			return liveTargetSnapshot{}, false
+		}
+
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				snap.managers[targetKey] = map[string]struct{}{}
+
+				continue
+			}
+
+			_ = failAndRecord(processed, itemErrors, sample, "verifying live generator ownership failed: ", err)
+
+			return liveTargetSnapshot{}, false
+		}
+
+		fields := obj.GetManagedFields()
+		mgrs := make(map[string]struct{}, len(fields))
+
+		for j := range fields {
+			mgrs[fields[j].Manager] = struct{}{}
+		}
+
+		lbls := obj.GetLabels()
+		snap.managers[targetKey] = mgrs
+		snap.objects[targetKey] = obj
+		snap.liveProtected[targetKey] = lbls[meta.ReplicationProtectionLabel] == meta.ValueTrue ||
+			lbls[meta.ProtectedByCapsuleLabel] == meta.ValueControllerReplications
+	}
+
+	return snap, true
+}
+
+func (p *Processor) filterUnappliedBridgeItemsWithLive(
+	items meta.ProcessedItems,
+	acc Accumulator,
+	fieldOwnerPrefix string,
+	liveByTarget map[string]map[string]struct{},
+) meta.ProcessedItems {
+	if len(items) < 2 || len(liveByTarget) == 0 {
+		return items
+	}
+
+	groupState := make(map[generatorMigrationKey]struct {
+		hasStale bool
+		hasLive  bool
+	})
+
+	for i := range items {
+		item := items[i]
+
+		prefix, _, hasOrigin := generatorOriginSuffix(item.Origin)
+		if !hasOrigin {
+			continue
+		}
+
+		mk := generatorMigrationKey{
+			gvkKey:    p.canonicalTargetKey(item),
+			namespace: item.Namespace,
+			tenant:    item.Tenant,
+			prefix:    prefix,
+		}
+		st := groupState[mk]
+
+		if acc[item.GetKey("")] == nil {
+			st.hasStale = true
+		}
+
+		if mgrs, inspected := liveByTarget[p.canonicalTargetKey(item)]; inspected && len(mgrs) > 0 {
+			if _, owns := mgrs[item.FieldManager(fieldOwnerPrefix)]; owns {
+				st.hasLive = true
+			}
+		}
+
+		groupState[mk] = st
+	}
+
+	filtered := items[:0]
+
+	for i := range items {
+		item := items[i]
+
+		if p.dropUnappliedBridgeItem(item, acc, fieldOwnerPrefix, liveByTarget, groupState) {
+			continue
+		}
+
+		filtered = append(filtered, item)
+	}
+
+	return filtered
+}
+
+func (p *Processor) dropUnappliedBridgeItem(
+	item meta.ObjectReferenceStatus,
+	acc Accumulator,
+	fieldOwnerPrefix string,
+	liveByTarget map[string]map[string]struct{},
+	groupState map[generatorMigrationKey]struct {
+		hasStale bool
+		hasLive  bool
+	},
+) bool {
+	if acc[item.GetKey("")] == nil {
+		return false
+	}
+
+	prefix, _, ok := generatorOriginSuffix(item.Origin)
+	if !ok {
+		return false
+	}
+
+	st := groupState[generatorMigrationKey{
+		gvkKey:    p.canonicalTargetKey(item),
+		namespace: item.Namespace,
+		tenant:    item.Tenant,
+		prefix:    prefix,
+	}]
+	if !st.hasStale || !st.hasLive {
+		return false
+	}
+
+	mgrs, inspected := liveByTarget[p.canonicalTargetKey(item)]
+	if !inspected {
+		return false
+	}
+
+	owner := item.FieldManager(fieldOwnerPrefix)
+	_, owns := mgrs[owner]
+
+	return !owns
+}
+
+func mergeAliasedGeneratorItem(dst *meta.ObjectReferenceStatus, donor meta.ObjectReferenceStatus, preferDonorID bool) {
+	if preferDonorID {
+		dst.ResourceID = donor.ResourceID
+		dst.ClusterScoped = donor.ClusterScoped
+	}
+
+	if !dst.Created && donor.Created {
+		dst.Created = true
+	}
+
+	if dst.LastApply.IsZero() && !donor.LastApply.IsZero() {
+		dst.LastApply = donor.LastApply
+	}
+
+	if isConditionProtected(donor.ObjectReferenceStatusCondition) && !isConditionProtected(dst.ObjectReferenceStatusCondition) {
+		dst.Policy = donor.Policy.DeepCopy()
+	} else if dst.Policy == nil && donor.Policy != nil {
+		dst.Policy = donor.Policy.DeepCopy()
+	}
+
+	if dst.Status != metav1.ConditionTrue && donor.Status == metav1.ConditionTrue {
+		dst.Status = donor.Status
+		dst.Message = donor.Message
+	}
+}
+
+func (p *Processor) deduplicateAliasedGeneratorItems(
+	items meta.ProcessedItems,
+	acc Accumulator,
+	fieldOwnerPrefix string,
+	liveByTarget map[string]map[string]struct{},
+) meta.ProcessedItems {
+	if len(items) < 2 {
+		return items
+	}
+
+	type aliasKey struct {
+		targetKey string
+		owner     string
+	}
+
+	seen := make(map[aliasKey]int, len(items))
+	out := make(meta.ProcessedItems, 0, len(items))
+
+	for i := range items {
+		item := items[i]
+		if _, _, ok := generatorOriginSuffix(item.Origin); !ok {
+			out = append(out, item)
+
+			continue
+		}
+
+		ak := aliasKey{
+			targetKey: p.canonicalTargetKey(item),
+			owner:     item.FieldManager(fieldOwnerPrefix),
+		}
+
+		prevIdx, exists := seen[ak]
+		if !exists {
+			seen[ak] = len(out)
+			out = append(out, item)
+
+			continue
+		}
+
+		prevInAcc := acc != nil && acc[out[prevIdx].GetKey("")] != nil
+		curInAcc := acc != nil && acc[item.GetKey("")] != nil
+		ownerLive := false
+
+		if liveByTarget != nil {
+			if mgrs, inspected := liveByTarget[ak.targetKey]; inspected {
+				_, ownerLive = mgrs[ak.owner]
+			}
+		}
+
+		// When the aliased field owner is live on the target, keep the stale/pre-rename
+		// ResourceID as canonical so incomplete version-changing bridges still recover
+		// remaining renames; once the old owner is gone on live, prefer the desired ID.
+		var preferCurID bool
+		if ownerLive {
+			preferCurID = prevInAcc && !curInAcc
+		} else {
+			preferCurID = curInAcc && !prevInAcc
+		}
+
+		mergeAliasedGeneratorItem(&out[prevIdx], item, preferCurID)
+	}
+
+	return out
+}
+
+func desiredPolicyForTargetItem(item meta.ObjectReferenceStatus, dst *AccumulatorItem) *apiruntime.ResourceTemplatePolicy {
+	if item.Policy != nil {
+		return item.Policy
+	}
+
+	if dst == nil || dst.Objects == nil {
+		return nil
+	}
+
+	for i := range *dst.Objects {
+		if pol := (*dst.Objects)[i].Policy; pol != nil {
+			return processedPolicy(pol)
+		}
+	}
+
+	return nil
+}
+
+func (p *Processor) recoverLostAppliedEvidence(
+	processed *meta.ProcessedItems,
+	plans []generatorMigrationPlan,
+	acc Accumulator,
+	snap liveTargetSnapshot,
+) bool {
+	if processed == nil || len(snap.objects) == 0 {
+		return false
+	}
+
+	recovered := false
+	now := metav1.Now()
+
+	for _, plan := range plans {
+		if !plan.needsBridge {
+			continue
+		}
+
+		item := &(*processed)[plan.idx]
+		targetKey := p.canonicalTargetKey(*item)
+		obj := snap.objects[targetKey]
+
+		if obj == nil {
+			continue
+		}
+
+		if !item.Created && item.LastApply.IsZero() {
+			if ts := clt.LastApplyTimeForManager(obj, plan.oldOwner); ts != nil && !ts.IsZero() {
+				item.LastApply = *ts
+			} else {
+				item.LastApply = now
+			}
+
+			recovered = true
+		}
+
+		if item.Policy == nil {
+			if snap.liveProtected[targetKey] {
+				// Preserve live protection in the temporary status bridge even when
+				// the desired policy removes protection (Protect=false), so admission
+				// authorizes the configured ServiceAccount's rename/apply PATCH against
+				// the still-protected live object before Apply writes the new policy.
+				item.Policy = &apiruntime.ResourceTemplatePolicy{Protect: new(true)}
+				recovered = true
+			} else if pol := desiredPolicyForTargetItem(*item, acc[plan.dstResource.GetKey("")]); pol != nil {
+				item.Policy = pol
+				recovered = true
+			}
+		}
+	}
+
+	return recovered
+}
+
+func (p *Processor) prepareGeneratorMigrationState(
+	ctx context.Context,
+	c client.Client,
+	processed *meta.ProcessedItems,
+	acc Accumulator,
+	fieldOwnerPrefix string,
+	itemErrors *int,
+) (liveTargetSnapshot, bool) {
+	if processed == nil || len(*processed) == 0 {
+		return liveTargetSnapshot{}, true
+	}
+
+	if c == nil {
+		*processed = p.deduplicateAliasedGeneratorItems(*processed, acc, fieldOwnerPrefix, nil)
+
+		return liveTargetSnapshot{}, true
+	}
+
+	candidateTargets := p.collectLiveInspectionTargets(*processed, acc)
+	if len(candidateTargets) == 0 {
+		*processed = p.deduplicateAliasedGeneratorItems(*processed, acc, fieldOwnerPrefix, nil)
+
+		return liveTargetSnapshot{}, true
+	}
+
+	snap, ok := p.fetchLiveTargetManagers(ctx, c, processed, candidateTargets, itemErrors)
+	if !ok {
+		return liveTargetSnapshot{}, false
+	}
+
+	*processed = p.deduplicateAliasedGeneratorItems(*processed, acc, fieldOwnerPrefix, snap.managers)
+	*processed = p.filterUnappliedBridgeItemsWithLive(*processed, acc, fieldOwnerPrefix, snap.managers)
+
+	return snap, true
+}
+
+type batchCompletionIndex struct {
+	createdTargets  map[string]bool
+	desiredByTarget map[string][]gvk.ResourceID
+	indexByID       map[gvk.ResourceID]int
+}
+
+func (p *Processor) buildBatchCompletionIndex(
+	processed meta.ProcessedItems,
+	acc Accumulator,
+) *batchCompletionIndex {
+	idx := &batchCompletionIndex{
+		createdTargets:  make(map[string]bool, len(processed)),
+		desiredByTarget: make(map[string][]gvk.ResourceID, len(acc)),
+		indexByID:       make(map[gvk.ResourceID]int, len(processed)),
+	}
+
+	for i := range processed {
+		if _, exists := idx.indexByID[processed[i].ResourceID]; !exists {
+			idx.indexByID[processed[i].ResourceID] = i
+		}
+
+		if processed[i].Created {
+			idx.createdTargets[p.canonicalTargetKey(processed[i])] = true
+		}
+	}
+
+	for _, item := range acc {
+		if item == nil {
+			continue
+		}
+
+		if _, _, ok := generatorOriginSuffix(item.Resource.Origin); !ok {
+			continue
+		}
+
+		targetKey := p.canonicalResourceIDKey(item.Resource, false)
+		idx.desiredByTarget[targetKey] = append(idx.desiredByTarget[targetKey], item.Resource)
+	}
+
+	return idx
+}
+
+func (idx *batchCompletionIndex) remapPlan(processed *meta.ProcessedItems, planIdx int, dst gvk.ResourceID) {
+	oldID := (*processed)[planIdx].ResourceID
+	(*processed)[planIdx].ResourceID = dst
+
+	if cur, ok := idx.indexByID[oldID]; ok && cur == planIdx {
+		delete(idx.indexByID, oldID)
+	}
+
+	idx.indexByID[dst] = planIdx
+}
+
+func (p *Processor) applyCompletedBatchPlans(
+	processed *meta.ProcessedItems,
+	batch *targetMigrationBatch,
+	idx *batchCompletionIndex,
+) {
+	for _, plan := range batch.plans {
+		idx.remapPlan(processed, plan.idx, plan.dstResource)
+	}
+
+	for _, plan := range batch.deferredPlans {
+		idx.remapPlan(processed, plan.idx, plan.dstResource)
+	}
+
+	if !idx.createdTargets[batch.targetKey] {
+		return
+	}
+
+	// Propagate Created=true provenance to newly added or previously unapplied
+	// same-target generator documents after a successful target rename so
+	// owner-only / Adopt=false applies do not reject a Capsule-created target.
+	for _, res := range idx.desiredByTarget[batch.targetKey] {
+		if pos, exists := idx.indexByID[res]; exists {
+			if !(*processed)[pos].Created {
+				(*processed)[pos].Created = true
+			}
+
+			continue
+		}
+
+		idx.indexByID[res] = len(*processed)
+		*processed = append(*processed, meta.ObjectReferenceStatus{
+			ResourceID: res,
+			Type:       meta.ReadyCondition,
+			Created:    true,
+		})
+	}
+}
+
+func (p *Processor) migrateGeneratorOrigins(
+	ctx context.Context,
+	c client.Client,
+	processed *meta.ProcessedItems,
+	acc Accumulator,
+	opts ProcessorOptions,
+) int {
+	if processed == nil || len(*processed) == 0 || len(acc) == 0 {
+		return 0
+	}
+
+	itemErrors := 0
+
+	snap, ok := p.prepareGeneratorMigrationState(ctx, c, processed, acc, opts.FieldOwnerPrefix, &itemErrors)
+	if !ok {
+		return itemErrors
+	}
+
+	plans := p.collectGeneratorMigrationPlans(*processed, acc, opts.FieldOwnerPrefix, snap.managers)
+	if len(plans) == 0 {
+		return 0
+	}
+
+	recoveredApplied := p.recoverLostAppliedEvidence(processed, plans, acc, snap)
+
+	if err := publishMigrationBridge(ctx, processed, plans, recoveredApplied, opts.PublishStatus); err != nil {
+		for _, plan := range plans {
+			if plan.needsBridge {
+				_ = failAndRecord(processed, &itemErrors, (*processed)[plan.idx], "publishing generator migration status bridge failed: ", err)
+			}
+		}
+
+		return itemErrors
+	}
+
+	batches := make(map[string]*targetMigrationBatch)
+
+	var (
+		batchOrder        []string
+		nonRenameByTarget = make(map[string][]generatorMigrationPlan)
+	)
+
+	for _, plan := range plans {
+		targetKey := p.canonicalTargetKey((*processed)[plan.idx])
+
+		if !plan.needsRename || c == nil {
+			nonRenameByTarget[targetKey] = append(nonRenameByTarget[targetKey], plan)
+
+			continue
+		}
+
+		batch, exists := batches[targetKey]
+
+		if !exists {
+			batch = &targetMigrationBatch{
+				targetKey: targetKey,
+				sampleIdx: plan.idx,
+				renames:   make(map[string]string),
+				dstOwners: make(map[string]struct{}),
+			}
+			batches[targetKey] = batch
+
+			batchOrder = append(batchOrder, targetKey)
+		}
+
+		batch.renames[plan.oldOwner] = plan.newOwner
+		batch.dstOwners[plan.newOwner] = struct{}{}
+		batch.plans = append(batch.plans, plan)
+	}
+
+	for targetKey, deferred := range nonRenameByTarget {
+		if batch, exists := batches[targetKey]; exists {
+			batch.deferredPlans = append(batch.deferredPlans, deferred...)
+
+			continue
+		}
+
+		for _, plan := range deferred {
+			(*processed)[plan.idx].ResourceID = plan.dstResource
+		}
+	}
+
+	var (
+		validator       *migrationStatusValidator
+		completionIndex *batchCompletionIndex
+	)
+
+	if len(batchOrder) > 0 {
+		validator = newMigrationStatusValidator(p, acc, opts)
+		completionIndex = p.buildBatchCompletionIndex(*processed, acc)
+	}
+
+	for _, targetKey := range batchOrder {
+		batch := batches[targetKey]
+		sample := (*processed)[batch.sampleIdx]
+
+		obj, err := p.objectForProcessedItem(sample)
+		if err != nil {
+			for _, plan := range batch.plans {
+				_ = failAndRecord(processed, &itemErrors, (*processed)[plan.idx], "resolving resource scope failed: ", err)
+			}
+
+			continue
+		}
+
+		if err := p.renameFieldManagersInPlace(ctx, c, obj, batch, validator); err != nil {
+			for _, plan := range batch.plans {
+				_ = failAndRecord(processed, &itemErrors, (*processed)[plan.idx], "migrating generator field owner failed: ", err)
+			}
+
+			continue
+		}
+
+		p.applyCompletedBatchPlans(processed, batch, completionIndex)
+	}
+
+	return itemErrors
 }

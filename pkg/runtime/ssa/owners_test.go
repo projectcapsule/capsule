@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -330,5 +331,37 @@ func knownReplicationOwners(owners ...string) ReplicationOwnerResolver {
 	}
 	return func(context.Context, *unstructured.Unstructured, string) (map[string]struct{}, error) {
 		return known, nil
+	}
+}
+
+func TestReplicationOwnerResolverWithBoundedManager(t *testing.T) {
+	for _, global := range []bool{false, true} {
+		t.Run(fmt.Sprintf("global=%t", global), func(t *testing.T) {
+			target := configMap("bounded", nil)
+			target.SetNamespace(strings.Repeat("n", 63))
+			parent, _ := replicationOwnerFixture(global, target, strings.Repeat("t", 63))
+			if !global {
+				parent.SetNamespace("source")
+			}
+			item := replicationProcessedItems(parent)[0]
+			prefix := meta.ReplicationFieldOwnerPrefix(parent.GetName(), parent.GetNamespace())
+			manager := item.FieldManager(prefix)
+			require.Len(t, manager, 128)
+			require.Equal(t, prefix, replicationOwnerPrefix(manager))
+			target.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: manager}})
+			c := ownerClientBuilder(t, parent).Build()
+			owners, err := NewReplicationOwnerResolver(c, c)(t.Context(), target, "")
+			require.NoError(t, err)
+			require.Contains(t, meta.CapsuleResourceFieldOwners(target.GetManagedFields(), owners), manager)
+
+			// A shared truncated path is not proof of another tenant's ownership.
+			other := item.ResourceID
+			other.Tenant = strings.Repeat("t", 62) + "b"
+			forged := other.FieldManager(prefix)
+			target.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: forged}})
+			owners, err = NewReplicationOwnerResolver(c, c)(t.Context(), target, "")
+			require.NoError(t, err)
+			require.Empty(t, meta.CapsuleResourceFieldOwners(target.GetManagedFields(), owners))
+		})
 	}
 }

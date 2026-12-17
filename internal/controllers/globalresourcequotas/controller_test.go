@@ -5,17 +5,28 @@ package globalresourcequotas
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
+	"github.com/projectcapsule/capsule/internal/metrics"
+	"github.com/projectcapsule/capsule/pkg/api/meta"
+	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
 	"github.com/projectcapsule/capsule/pkg/runtime/selectors"
 )
 
@@ -132,7 +143,8 @@ func TestMatchingNamespaceSelectorsUseOR(t *testing.T) {
 		},
 	}
 	namespace := &corev1.Namespace{
-		Name: "b", Labels: map[string]string{"team": "b"}}
+		Name: "b", Labels: map[string]string{"team": "b"},
+	}
 
 	cl := fake.NewClientBuilder().WithObjects(namespace).Build()
 	matched, err := selectors.GetNamespacesMatchingSelectors(
@@ -216,4 +228,108 @@ func assertResource(
 	if got.Cmp(resource.MustParse(want)) != 0 {
 		t.Fatalf("%s = %s, want %s", name, got.String(), want)
 	}
+}
+
+func TestGlobalResourceQuotaDeletion(t *testing.T) {
+	for _, dependentsExist := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dependentsExist=%t", dependentsExist), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+			quota := &capsulev1beta2.GlobalResourceQuota{
+				Name: "quota", UID: "quota-uid", Finalizers: []string{"test.projectcapsule.dev/hold"},
+				Spec: capsulev1beta2.GlobalResourceQuotaSpec{
+					Quota:              corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceConfigMaps: resource.MustParse("2")}},
+					NamespaceSelectors: []selectors.NamespaceSelector{{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{meta.TenantLabel: "tenant-a"}}}},
+				},
+			}
+			gets := 0
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(quota, &corev1.Namespace{Name: "a", Labels: map[string]string{meta.TenantLabel: "tenant-a"}}).
+				WithStatusSubresource(quota, &capsulev1beta2.QuantityLedger{}, &corev1.ResourceQuota{}).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						gets++
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+			r := &Controller{Client: c, reader: c, log: logr.Discard(), metrics: metrics.NewGlobalResourceQuotaRecorder()}
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(quota)}
+			_, err := r.Reconcile(t.Context(), req)
+			require.NoError(t, err)
+			ledgerKey := client.ObjectKey{Namespace: configuration.ControllerNamespace(), Name: quota.GetLedgerName()}
+			ledger := &capsulev1beta2.QuantityLedger{}
+			require.NoError(t, c.Get(t.Context(), ledgerKey, ledger))
+			require.Equal(t, quota.UID, ledger.Spec.TargetRef.UID)
+
+			// A live quota must still repair a missing ledger.
+			require.NoError(t, c.Delete(t.Context(), ledger))
+			_, err = r.Reconcile(t.Context(), req)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(t.Context(), ledgerKey, ledger))
+			projectedKey := client.ObjectKey{Namespace: "a", Name: quota.GetResourceQuotaName()}
+			projected := &corev1.ResourceQuota{}
+			require.NoError(t, c.Get(t.Context(), projectedKey, projected))
+			if dependentsExist {
+				ledger.Labels = map[string]string{"preserved": "value"}
+				require.NoError(t, c.Update(t.Context(), ledger))
+				projected.Labels = map[string]string{"preserved": "value"}
+				require.NoError(t, c.Update(t.Context(), projected))
+			} else {
+				require.NoError(t, c.Delete(t.Context(), ledger))
+				require.NoError(t, c.Delete(t.Context(), projected))
+			}
+			require.NoError(t, c.Delete(t.Context(), quota))
+			require.NoError(t, c.Get(t.Context(), req.NamespacedName, quota))
+			require.NotNil(t, quota.DeletionTimestamp)
+			before := quota.DeepCopy()
+
+			gets = 0
+			result, err := r.Reconcile(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, reconcile.Result{}, result)
+			require.Equal(t, 1, gets, "a terminating quota must not read or ensure dependents")
+			currentLedger := &capsulev1beta2.QuantityLedger{}
+			ledgerErr := c.Get(t.Context(), ledgerKey, currentLedger)
+			currentProjected := &corev1.ResourceQuota{}
+			projectedErr := c.Get(t.Context(), projectedKey, currentProjected)
+			if dependentsExist {
+				require.NoError(t, ledgerErr)
+				require.NoError(t, projectedErr)
+				require.Equal(t, ledger, currentLedger)
+				require.Equal(t, projected, currentProjected)
+			} else {
+				require.True(t, apierrors.IsNotFound(ledgerErr), "terminating quota recreated its ledger: %v", ledgerErr)
+				require.True(t, apierrors.IsNotFound(projectedErr), "terminating quota recreated its ResourceQuota: %v", projectedErr)
+			}
+			require.NoError(t, c.Get(t.Context(), req.NamespacedName, quota))
+			require.Equal(t, before, quota)
+		})
+	}
+}
+
+func TestGlobalResourceQuotaReadError(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+	readErr := errors.New("quota read failed")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return readErr
+		},
+	}).Build()
+	r := &Controller{Client: c}
+	_, err := r.Reconcile(t.Context(), reconcile.Request{Name: "quota"})
+	require.ErrorIs(t, err, readErr)
+}
+
+func TestGlobalResourceQuotaNotFound(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, capsulev1beta2.AddToScheme(scheme))
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &Controller{Client: c, metrics: metrics.NewGlobalResourceQuotaRecorder()}
+	result, err := r.Reconcile(t.Context(), reconcile.Request{Name: "quota"})
+	require.NoError(t, err)
+	require.Equal(t, reconcile.Result{}, result)
+	ledgers := &capsulev1beta2.QuantityLedgerList{}
+	require.NoError(t, c.List(t.Context(), ledgers))
+	require.Empty(t, ledgers.Items)
 }

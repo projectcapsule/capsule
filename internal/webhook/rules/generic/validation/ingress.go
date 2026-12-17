@@ -256,10 +256,13 @@ func ingressTypeForGVK(gvk schema.GroupVersionKind) (apirules.IngressType, bool)
 	switch {
 	case gvk.Group == "route.openshift.io" && gvk.Version == "v1" && gvk.Kind == string(apirules.IngressTypeRoute):
 		return apirules.IngressTypeRoute, true
-	case gvk.Group == "gateway.networking.k8s.io" && gvk.Version == "v1":
+	// The API server checks served versions. Match these stable hostname fields
+	// by group and kind so a compatibility version cannot bypass enforcement.
+	case gvk.Group == "gateway.networking.k8s.io":
 		resourceType := apirules.IngressType(gvk.Kind)
 		switch resourceType {
-		case apirules.IngressTypeListenerSet,
+		case apirules.IngressTypeGateway,
+			apirules.IngressTypeListenerSet,
 			apirules.IngressTypeHTTPRoute,
 			apirules.IngressTypeTLSRoute,
 			apirules.IngressTypeGRPCRoute:

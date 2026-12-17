@@ -68,7 +68,7 @@ func (r *namespacedResourceController) SetupWithManager(mgr ctrl.Manager, ctrlCo
 
 	r.processor = processor.Processor{
 		Applied:                      r.applied,
-		ReplicationOwners:            ssa.NewReplicationOwnerResolver(mgr.GetClient(), mgr.GetAPIReader()),
+		ReplicationOwners:            ssa.NewReplicationOwnerResolver(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetRESTMapper()),
 		Conditions:                   r.conditions,
 		Configuration:                r.configuration,
 		AllowCrossNamespaceSelection: false,
@@ -288,7 +288,7 @@ func (r *namespacedResourceController) Reconcile(ctx context.Context, request re
 	}
 
 	checkpoint.start(tntResource.Status.ProcessedItems)
-	statusErr = r.reconcile(ctx, c, tntResource)
+	statusErr = r.reconcile(ctx, c, tntResource, checkpoint)
 
 	if len(tntResource.Status.ProcessedItems) > 0 {
 		controllerutil.AddFinalizer(tntResource, meta.ControllerFinalizer)
@@ -445,6 +445,7 @@ func (r *namespacedResourceController) reconcile(
 	ctx context.Context,
 	c client.Client,
 	tntResource *capsulev1beta2.TenantResource,
+	checkpoint *inventoryCheckpoint,
 ) error {
 	log := ctrllog.FromContext(ctx)
 
@@ -494,6 +495,17 @@ func (r *namespacedResourceController) reconcile(
 
 	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil)
 	opts.Sources = sources
+	bindFullStatusCallbacks(
+		&opts,
+		r.client,
+		r.reader,
+		tntResource,
+		func() *capsulev1beta2.TenantResource { return &capsulev1beta2.TenantResource{} },
+		func(obj *capsulev1beta2.TenantResource) *capsulev1beta2.TenantResourceCommonStatus {
+			return &obj.Status.TenantResourceCommonStatus
+		},
+		checkpoint,
+	)
 
 	return r.processor.Reconcile(
 		ctx,

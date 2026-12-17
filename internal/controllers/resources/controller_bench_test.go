@@ -26,6 +26,8 @@ import (
 	"github.com/projectcapsule/capsule/internal/metrics"
 	mockclient "github.com/projectcapsule/capsule/internal/mocks/client"
 	"github.com/projectcapsule/capsule/pkg/api"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/processor"
 	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
@@ -56,6 +58,12 @@ func BenchmarkControllerReplication(b *testing.B) {
 								RawItems: []capsulev1beta2.RawExtension{
 									{
 										Raw: []byte(fmt.Sprintf("{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":%q},\"data\":{\"tenant\":\"{{tenant.name}}\"}}", name)),
+									},
+								},
+								Generators: []capsulev1beta2.TemplateItemSpec{
+									{
+										MissingKey: "zero",
+										Template:   fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s-gen\ndata:\n  tenant: \"{{ $.tenant.metadata.name }}\"\n", name),
 									},
 								},
 							},
@@ -180,9 +188,9 @@ func BenchmarkControllerReplication(b *testing.B) {
 					if err := c.List(b.Context(), maps); err != nil {
 						b.Fatal(err)
 					}
-					want := count
+					want := count * 2
 					if kind == "namespace-watcher" {
-						want = 2
+						want = 4
 					}
 					if len(maps.Items) != want {
 						if err := c.Get(b.Context(), client.ObjectKeyFromObject(global), global); err != nil {
@@ -211,5 +219,118 @@ func BenchmarkControllerReplication(b *testing.B) {
 				verify()
 			})
 		}
+	}
+}
+
+func BenchmarkPublishBridgeStatusProductionPath(b *testing.B) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, capsulev1beta2.AddToScheme} {
+		if err := add(scheme); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	now := metav1.Now()
+
+	for _, inventorySize := range []int{100, 500, 2000} {
+		b.Run(fmt.Sprintf("inventory=%d", inventorySize), func(b *testing.B) {
+			baseItems := make(meta.ProcessedItems, inventorySize)
+			for i := range inventorySize {
+				baseItems[i] = meta.ObjectReferenceStatus{
+					ResourceID: gvk.NewResourceID(
+						&unstructured.Unstructured{Object: map[string]any{
+							"apiVersion": "v1",
+							"kind":       "ConfigMap",
+							"metadata": map[string]any{
+								"namespace": fmt.Sprintf("tenant-a-%d", i%10),
+								"name":      fmt.Sprintf("cm-%04d", i),
+							},
+						}},
+						"tenant-a",
+						"0/generator-0-0",
+					),
+					ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+						Type:      meta.ReadyCondition,
+						Status:    metav1.ConditionTrue,
+						Created:   true,
+						LastApply: now,
+					},
+				}
+			}
+
+			concurrentExtra := meta.ObjectReferenceStatus{
+				ResourceID: gvk.NewResourceID(
+					&unstructured.Unstructured{Object: map[string]any{
+						"apiVersion": "v1",
+						"kind":       "ConfigMap",
+						"metadata": map[string]any{
+							"namespace": "tenant-a-concurrent",
+							"name":      "cm-concurrent",
+						},
+					}},
+					"tenant-a",
+					"0/generator-0-0",
+				),
+				ObjectReferenceStatusCondition: meta.ObjectReferenceStatusCondition{
+					Type:      meta.ReadyCondition,
+					Status:    metav1.ConditionTrue,
+					Created:   true,
+					LastApply: now,
+				},
+			}
+
+			bridged := baseItems[0]
+			bridged.Origin = "0/generator-0-1"
+			bridgePayload := make(meta.ProcessedItems, 0, inventorySize+1)
+			bridgePayload = append(bridgePayload, baseItems...)
+			bridgePayload = append(bridgePayload, bridged)
+
+			parent := &capsulev1beta2.GlobalTenantResource{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "global-bridge-bench",
+					UID:        "global-bridge-bench-uid",
+					Finalizers: []string{meta.ControllerFinalizer},
+				},
+			}
+			c := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(parent).
+				WithStatusSubresource(parent).
+				Build()
+
+			statusOf := func(obj *capsulev1beta2.GlobalTenantResource) *capsulev1beta2.TenantResourceCommonStatus {
+				return &obj.Status.TenantResourceCommonStatus
+			}
+			factory := func() *capsulev1beta2.GlobalTenantResource {
+				return &capsulev1beta2.GlobalTenantResource{}
+			}
+
+			var checkpoint inventoryCheckpoint
+			var opts processor.ProcessorOptions
+			bindFullStatusCallbacks(&opts, c, c, parent, factory, statusOf, &checkpoint)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for b.Loop() {
+				b.StopTimer()
+				latest := &capsulev1beta2.GlobalTenantResource{}
+				if err := c.Get(b.Context(), client.ObjectKeyFromObject(parent), latest); err != nil {
+					b.Fatal(err)
+				}
+				latest.Status.ProcessedItems = make(meta.ProcessedItems, 0, inventorySize+1)
+				latest.Status.ProcessedItems = append(latest.Status.ProcessedItems, baseItems...)
+				latest.Status.ProcessedItems = append(latest.Status.ProcessedItems, concurrentExtra)
+				if err := c.Status().Update(b.Context(), latest); err != nil {
+					b.Fatal(err)
+				}
+				checkpoint.start(baseItems)
+				b.StartTimer()
+
+				if err := opts.PublishStatus(b.Context(), bridgePayload); err != nil {
+					b.Fatal(err)
+					}
+			}
+		})
 	}
 }

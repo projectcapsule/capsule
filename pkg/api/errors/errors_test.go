@@ -105,6 +105,7 @@ func TestErrorConstructors(t *testing.T) {
 		{name: "storage class", err: apierrors.NewStorageClassError("fast", stderrors.New("missing")), want: "Failed to resolve Storage Class fast"},
 		{name: "storage class not valid", err: apierrors.NewStorageClassNotValid(allowed), want: "A valid Storage Class must be used"},
 		{name: "storage forbidden", err: apierrors.NewStorageClassForbidden("slow", allowed), want: "Storage Class slow is forbidden"},
+		{name: "storage class mismatch", err: apierrors.NewStorageClassMismatch("premium", "gold"), want: `Storage Class "premium" of annotation volume.beta.kubernetes.io/storage-class does not match spec.storageClassName "gold"`},
 		{name: "tenant object", err: apierrors.NewNonTenantObject("obj"), want: "doesn't belong to tenant"},
 	}
 

@@ -17,6 +17,9 @@ spec:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   replicas: {{ .Values.replicaCount }}
+  {{- if not (kindIs "invalid" .Values.manager.revisionHistoryLimit) }}
+  revisionHistoryLimit: {{ .Values.manager.revisionHistoryLimit }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "capsule.selectorLabels" . | nindent 6 }}

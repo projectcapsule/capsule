@@ -27,6 +27,8 @@ import (
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	apimeta "github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/rbac"
+	apiruntime "github.com/projectcapsule/capsule/pkg/api/runtime"
+	"github.com/projectcapsule/capsule/pkg/runtime/gvk"
 	"github.com/projectcapsule/capsule/pkg/template"
 )
 
@@ -184,6 +186,323 @@ var _ = Describe("GlobalTenantResource", Label("replications", "global", "global
 		TenantNamespaceReady(tenantA, &corev1.Namespace{Name: tenantANamespaces[0]}, uint(len(tenantANamespaces)))
 		TenantNamespaceReady(tenantB, &corev1.Namespace{Name: tenantBNamespaces[0]}, uint(len(tenantBNamespaces)))
 		exerciseReplicationFailedApply(tenantA.Name, tenantANamespaces[0], tenantBNamespaces[0], tenantAOwner, tenantBOwner, "exhausted")
+	})
+
+	It("migrates legacy generator origins across reordering, pruning, and scoped reconciliation while preserving UIDs and tenant isolation", Label("generator-origin-migration"), func() {
+		TenantNamespaceReady(tenantA, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantANamespaces[0]}}, uint(len(tenantANamespaces)))
+		TenantNamespaceReady(tenantA, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantANamespaces[1]}}, uint(len(tenantANamespaces)))
+		TenantNamespaceReady(tenantB, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantBNamespaces[0]}}, uint(len(tenantBNamespaces)))
+
+		saNamespace := tenantANamespaces[2]
+		TenantNamespaceReady(tenantA, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: saNamespace}}, uint(len(tenantANamespaces)))
+		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-gen-runner", Namespace: saNamespace}}
+		Expect(k8sClient.Create(ctx, sa)).To(Succeed())
+		genRoleName := prefix + "-gen-role"
+		genRBName := prefix + "-gen-rb"
+		genRole := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   genRoleName,
+				Labels: map[string]string{"e2e.capsule.dev/generator-migration-spec": prefix},
+			},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{""},
+				Resources: []string{"configmaps", "namespaces"},
+				Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete"},
+			}},
+		}
+		genRB := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   genRBName,
+				Labels: map[string]string{"e2e.capsule.dev/generator-migration-spec": prefix},
+			},
+			Subjects: []rbacv1.Subject{{
+				Kind:      "ServiceAccount",
+				Name:      sa.Name,
+				Namespace: saNamespace,
+			}},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "ClusterRole",
+				Name:     genRoleName,
+			},
+		}
+		Expect(k8sClient.Create(ctx, genRole)).To(Succeed())
+		Expect(k8sClient.Create(ctx, genRB)).To(Succeed())
+		DeferCleanup(func() {
+			cleanupGlobalTenantResources(ctx, client.MatchingLabels{e2eRunLabel: prefix})
+			ignoreNotFound(k8sClient.Delete(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: genRBName}}))
+			ignoreNotFound(k8sClient.Delete(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: genRoleName}}))
+		})
+
+		srcLabel := "e2e.projectcapsule.dev/gen-src"
+		for _, item := range []struct {
+			name string
+			val  string
+		}{
+			{name: "alpha", val: "v-alpha"},
+			{name: "beta", val: "v-beta"},
+			{name: "gamma", val: "v-gamma"},
+		} {
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      prefix + "-" + item.name,
+					Namespace: saNamespace,
+					Labels:    map[string]string{srcLabel: prefix},
+				},
+				Data: map[string]string{"target": item.name, "val": item.val},
+			}
+			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
+		}
+
+		targetNsLabel := "e2e.projectcapsule.dev/gen-target"
+		Eventually(func() error {
+			ns := &corev1.Namespace{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: tenantANamespaces[0]}, ns); err != nil {
+				return err
+			}
+			ns.Labels[targetNsLabel] = prefix
+			return k8sClient.Update(ctx, ns)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		gtr := &capsulev1beta2.GlobalTenantResource{
+			ObjectMeta: metav1.ObjectMeta{Name: prefix + "-gen-migrate"},
+			Spec: capsulev1beta2.GlobalTenantResourceSpec{
+				TenantSelector: tenantASelector(),
+				Scope:          api.ResourceScopeNamespace,
+				ServiceAccount: &meta.NamespacedRFC1123ObjectReferenceWithNamespace{
+					Name:      meta.RFC1123Name(sa.Name),
+					Namespace: meta.RFC1123SubdomainName(sa.Namespace),
+				},
+				TenantResourceCommonSpec: capsulev1beta2.TenantResourceCommonSpec{
+					ResyncPeriod:    metav1.Duration{Duration: time.Hour},
+					PruningOnDelete: ptr.To(true),
+					Resources: []capsulev1beta2.ResourceSpec{{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{targetNsLabel: prefix}},
+						Policy: &apiruntime.ResourceReplicationPolicy{
+							Creation: apiruntime.ResourceCreationPolicyOwner,
+							Deletion: apiruntime.ResourceDeletionPolicyRemove,
+							Protect:  ptr.To(true),
+						},
+						Context: &template.TemplateContext{
+							Resources: []*template.TemplateResourceReference{{
+								ResourceReference: template.ResourceReference{
+									VersionKind: apiruntime.VersionKind{
+										APIVersion: "v1",
+										Kind:       "ConfigMap",
+									},
+									Namespace: saNamespace,
+									Selector:  &metav1.LabelSelector{MatchLabels: map[string]string{srcLabel: prefix}},
+								},
+								Index: "inputs",
+							}},
+						},
+						Generators: []capsulev1beta2.TemplateItemSpec{{
+							MissingKey: "zero",
+							Template: `{{ range $item := $.inputs }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: out-{{ index $item.data "target" }}
+data:
+  val: {{ index $item.data "val" }}
+{{ end }}
+`,
+						}},
+					}},
+				},
+			},
+		}
+		createGlobalTenantResource(gtr)
+
+		var betaUID, gammaUID types.UID
+		Eventually(func(g Gomega) {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gtr), latest)).To(Succeed())
+			g.Expect(latest.Status.ObservedGeneration).To(Equal(latest.GetGeneration()))
+			g.Expect(latest.Status.ProcessedItems).To(HaveLen(3))
+			for _, item := range latest.Status.ProcessedItems {
+				g.Expect(item.Status).To(Equal(metav1.ConditionTrue))
+				g.Expect(item.LastApply.IsZero()).To(BeFalse())
+			}
+
+			alpha := &corev1.ConfigMap{}
+			beta := &corev1.ConfigMap{}
+			gamma := &corev1.ConfigMap{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[0], Name: "out-alpha"}, alpha)).To(Succeed())
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[0], Name: "out-beta"}, beta)).To(Succeed())
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[0], Name: "out-gamma"}, gamma)).To(Succeed())
+			betaUID = beta.UID
+			gammaUID = gamma.UID
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		var cordonedGen int64
+		Eventually(func() error {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(gtr), latest); err != nil {
+				return err
+			}
+			latest.Spec.Cordoned = ptr.To(true)
+			if err := k8sClient.Update(ctx, latest); err != nil {
+				return err
+			}
+			cordonedGen = latest.GetGeneration()
+			return nil
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gtr), latest)).To(Succeed())
+			g.Expect(latest.Status.ObservedGeneration).To(Equal(cordonedGen))
+			g.Expect(latest.Status.ProcessedItems).To(HaveLen(3))
+			cond := latest.Status.Conditions.GetConditionByType(meta.CordonedCondition)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		ownerPrefix := meta.ReplicationFieldOwnerPrefix(gtr.Name, "") + "/"
+		controllerClient := impersonationClient(ControllerServiceAccountFull, nil)
+		makeE2EResID := func(ns, name, tenant, origin string) *gvk.ResourceID {
+			return &gvk.ResourceID{
+				TenantResourceIDWithOrigin: gvk.TenantResourceIDWithOrigin{
+					TenantResourceID: gvk.TenantResourceID{Tenant: tenant},
+					Origin:           origin,
+				},
+				Version:   "v1",
+				Kind:      "ConfigMap",
+				Namespace: ns,
+				Name:      name,
+			}
+		}
+		for idx, targetName := range []string{"out-alpha", "out-beta", "out-gamma"} {
+			legacyOrigin := fmt.Sprintf("0/generator-0-%d", idx)
+			newOrigin := "0/generator-0-0"
+			if idx > 0 {
+				Eventually(func(g Gomega) {
+					cm := &corev1.ConfigMap{}
+					g.Expect(controllerClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[0], Name: targetName}, cm)).To(Succeed())
+					oldMgr := ownerPrefix + makeE2EResID(tenantANamespaces[0], targetName, tenantA.Name, newOrigin).FieldOwner("")
+					legacyMgr := ownerPrefix + makeE2EResID(tenantANamespaces[0], targetName, tenantA.Name, legacyOrigin).FieldOwner("")
+					fields := cm.GetManagedFields()
+					matched := false
+					for i := range fields {
+						if fields[i].Manager == oldMgr {
+							fields[i].Manager = legacyMgr
+							matched = true
+						} else if fields[i].Manager == legacyMgr {
+							matched = true
+						}
+					}
+					g.Expect(matched).To(BeTrue(), "expected replication field manager on %s", targetName)
+					raw, err := json.Marshal([]map[string]any{
+						{"op": "replace", "path": "/metadata/resourceVersion", "value": cm.ResourceVersion},
+						{"op": "replace", "path": "/metadata/managedFields", "value": fields},
+					})
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(controllerClient.Patch(ctx, cm, client.RawPatch(types.JSONPatchType, raw))).To(Succeed())
+				}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			}
+		}
+
+		Eventually(func(g Gomega) {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gtr), latest)).To(Succeed())
+			g.Expect(latest.Status.ProcessedItems).To(HaveLen(3))
+			foundBeta, foundGamma := false, false
+			for i := range latest.Status.ProcessedItems {
+				switch latest.Status.ProcessedItems[i].Name {
+				case "out-beta":
+					latest.Status.ProcessedItems[i].Origin = "0/generator-0-1"
+					foundBeta = true
+				case "out-gamma":
+					latest.Status.ProcessedItems[i].Origin = "0/generator-0-2"
+					foundGamma = true
+				}
+			}
+			g.Expect(foundBeta && foundGamma).To(BeTrue())
+			g.Expect(k8sClient.Status().Update(ctx, latest)).To(Succeed())
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		// Verify seeded legacy origins and live field managers remain persisted before uncordoning.
+		verifyLatest := &capsulev1beta2.GlobalTenantResource{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gtr), verifyLatest)).To(Succeed())
+		seededOrigins := make(map[string]string, len(verifyLatest.Status.ProcessedItems))
+		for _, item := range verifyLatest.Status.ProcessedItems {
+			seededOrigins[item.Name] = item.Origin
+		}
+		Expect(seededOrigins["out-beta"]).To(Equal("0/generator-0-1"))
+		Expect(seededOrigins["out-gamma"]).To(Equal("0/generator-0-2"))
+
+		for idx, targetName := range []string{"out-beta", "out-gamma"} {
+			legacyOrigin := fmt.Sprintf("0/generator-0-%d", idx+1)
+			wantMgr := ownerPrefix + makeE2EResID(tenantANamespaces[0], targetName, tenantA.Name, legacyOrigin).FieldOwner("")
+			cm := &corev1.ConfigMap{}
+			Expect(controllerClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[0], Name: targetName}, cm)).To(Succeed())
+			var mgrs []string
+			for _, mf := range cm.GetManagedFields() {
+				mgrs = append(mgrs, mf.Manager)
+			}
+			Expect(mgrs).To(ContainElement(wantMgr))
+		}
+
+		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-alpha", Namespace: saNamespace}})).To(Succeed())
+		Eventually(func() error {
+			betaSrc := &corev1.ConfigMap{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: saNamespace, Name: prefix + "-beta"}, betaSrc); err != nil {
+				return err
+			}
+			betaSrc.Data["val"] = "v-beta-updated"
+			return k8sClient.Update(ctx, betaSrc)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		Eventually(func() error {
+			latest := &capsulev1beta2.GlobalTenantResource{}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(gtr), latest); err != nil {
+				return err
+			}
+			latest.Spec.Cordoned = ptr.To(false)
+			return k8sClient.Update(ctx, latest)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		expectConfigMapDeleted(tenantANamespaces[0], "out-alpha")
+		Eventually(func(g Gomega) {
+			beta := &corev1.ConfigMap{}
+			gamma := &corev1.ConfigMap{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[0], Name: "out-beta"}, beta)).To(Succeed())
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[0], Name: "out-gamma"}, gamma)).To(Succeed())
+			g.Expect(beta.UID).To(Equal(betaUID))
+			g.Expect(gamma.UID).To(Equal(gammaUID))
+			g.Expect(beta.Data["val"]).To(Equal("v-beta-updated"))
+			g.Expect(gamma.Data["val"]).To(Equal("v-gamma"))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+		actorA := impersonationClient(tenantAOwner.Name, withDefaultGroups([]string{tenantAOwner.Name}))
+		Expect(actorA.Patch(
+			ctx,
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: tenantANamespaces[0], Name: "out-beta"}},
+			client.RawPatch(types.MergePatchType, []byte(`{"data":{"val":"tamper"}}`)),
+		)).To(MatchError(Or(
+			ContainSubstring("is managed by a global capsule replication "+gtr.Name),
+			ContainSubstring("protected by a capsule replication"),
+		)))
+		freshBeta := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[0], Name: "out-beta"}, freshBeta)).To(Succeed())
+		Expect(freshBeta.Data["val"]).To(Equal("v-beta-updated"))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantBNamespaces[0], Name: "out-beta"}, &corev1.ConfigMap{}))).To(BeTrue())
+
+		Eventually(func() error {
+			ns := &corev1.Namespace{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: tenantANamespaces[1]}, ns); err != nil {
+				return err
+			}
+			ns.Labels[targetNsLabel] = prefix
+			return k8sClient.Update(ctx, ns)
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		Eventually(func(g Gomega) {
+			scopedBeta := &corev1.ConfigMap{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[1], Name: "out-beta"}, scopedBeta)).To(Succeed())
+			g.Expect(scopedBeta.Data["val"]).To(Equal("v-beta-updated"))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 	})
 
 	It("keeps cleanup state when a conflict retry cannot read its target", Label("replication-conflicts", "replication-conflict-review", "replication-observation-failure"), func() {

@@ -6,6 +6,7 @@ package generic
 import (
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/google/cel-go/cel"
@@ -56,9 +57,39 @@ func TestProtectionWebhookRegistration(t *testing.T) {
 	}
 }
 
+// A Scale has no labels to select on, and a wildcard resource excludes
+// subresources: scale needs its own rule and an unconditional match, while
+// other subresources stay out of the protection webhook.
+func TestProtectionWebhookScaleRegistration(t *testing.T) {
+	matches := protectionWebhookMatcher(t, "replications")
+	scale := map[string]any{"metadata": map[string]any{"name": "item", "namespace": "tenant-a"}}
+	require.True(t, matches(scale, scale, "scale"))
+	require.False(t, matches(scale, scale, "status"))
+	require.False(t, matches(scale, scale))
+
+	raw, err := os.ReadFile("../../../charts/capsule/values.yaml")
+	require.NoError(t, err)
+	var values struct {
+		Webhooks struct {
+			Hooks map[string]admissionregistrationv1.ValidatingWebhook
+		}
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &values))
+	var resources []string
+	for _, rule := range values.Webhooks.Hooks["replications"].Rules {
+		if slices.Contains(rule.Resources, "*/scale") {
+			require.Equal(t, []admissionregistrationv1.OperationType{admissionregistrationv1.Update}, rule.Operations)
+			require.Equal(t, []string{"*"}, rule.APIGroups)
+			require.Equal(t, admissionregistrationv1.AllScopes, *rule.Scope)
+		}
+		resources = append(resources, rule.Resources...)
+	}
+	require.ElementsMatch(t, []string{"*", "*/scale"}, resources)
+}
+
 // Exercise the actual chart defaults, including selector AND condition behavior.
 // The e2e cases verify their installation by the admission controller as well.
-func protectionWebhookMatcher(t testing.TB, hook string) func(map[string]any, map[string]any) bool {
+func protectionWebhookMatcher(t testing.TB, hook string) func(object, old map[string]any, subresource ...string) bool {
 	t.Helper()
 	raw, err := os.ReadFile("../../../charts/capsule/values.yaml")
 	require.NoError(t, err)
@@ -76,7 +107,7 @@ func protectionWebhookMatcher(t testing.TB, hook string) func(map[string]any, ma
 		selector, err = metav1.LabelSelectorAsSelector(registration.ObjectSelector)
 		require.NoError(t, err)
 	}
-	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("oldObject", cel.DynType))
+	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("oldObject", cel.DynType), cel.Variable("request", cel.DynType))
 	require.NoError(t, err)
 	programs := make([]cel.Program, 0, len(registration.MatchConditions))
 	for _, condition := range registration.MatchConditions {
@@ -86,7 +117,12 @@ func protectionWebhookMatcher(t testing.TB, hook string) func(map[string]any, ma
 		require.NoError(t, err)
 		programs = append(programs, program)
 	}
-	return func(object, old map[string]any) bool {
+	return func(object, old map[string]any, subresource ...string) bool {
+		// The API server omits an empty subResource from the request.
+		request := map[string]any{}
+		if len(subresource) > 0 {
+			request["subResource"] = subresource[0]
+		}
 		selected := false
 		for _, obj := range []map[string]any{object, old} {
 			if obj == nil {
@@ -106,7 +142,7 @@ func protectionWebhookMatcher(t testing.TB, hook string) func(map[string]any, ma
 			oldValue = old
 		}
 		for _, program := range programs {
-			result, _, err := program.Eval(map[string]any{"object": currentValue, "oldObject": oldValue})
+			result, _, err := program.Eval(map[string]any{"object": currentValue, "oldObject": oldValue, "request": request})
 			require.NoError(t, err)
 			if result.Value() != true {
 				return false

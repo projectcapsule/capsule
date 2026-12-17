@@ -35,6 +35,14 @@ func mutatePVCDefaults(
 		return ad.ErroredResponse(err)
 	}
 
+	// Kubernetes uses the class of the deprecated beta annotation before
+	// spec.storageClassName, and its DefaultStorageClass admission plugin leaves
+	// such claims unchanged. Do the same, so that the class the claim requests
+	// is the one validated, instead of a default that Kubernetes would ignore.
+	if _, ok := pvc.GetAnnotations()[corev1.BetaStorageClassAnnotation]; ok {
+		return nil
+	}
+
 	pvc.SetNamespace(namespace)
 
 	var tnt *capsulev1beta2.Tenant

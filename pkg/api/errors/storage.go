@@ -6,6 +6,8 @@ package errors
 import (
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/projectcapsule/capsule/pkg/api"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	evt "github.com/projectcapsule/capsule/pkg/runtime/events"
@@ -59,6 +61,30 @@ func (f StorageClassForbiddenError) Error() string {
 	msg := fmt.Sprintf("Storage Class %s is forbidden for the current Tenant ", f.className)
 
 	return DefaultAllowedValuesErrorMessage(f.spec, msg)
+}
+
+type StorageClassMismatchError struct {
+	annotation string
+	spec       string
+}
+
+// NewStorageClassMismatch reports a claim whose deprecated beta annotation
+// names another class than spec.storageClassName: Kubernetes would use the
+// annotation.
+func NewStorageClassMismatch(annotation, spec string) error {
+	return &StorageClassMismatchError{
+		annotation: annotation,
+		spec:       spec,
+	}
+}
+
+func (e StorageClassMismatchError) Error() string {
+	return fmt.Sprintf(
+		"Storage Class %q of annotation %s does not match spec.storageClassName %q",
+		e.annotation,
+		corev1.BetaStorageClassAnnotation,
+		e.spec,
+	)
 }
 
 type MissingPVTenantLabelsError struct {

@@ -81,3 +81,40 @@ func BenchmarkControllerGlobalResourceQuota(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkControllerGlobalResourceQuotaTerminating(b *testing.B) {
+	for _, tenants := range []int{1, 1000} {
+		b.Run(fmt.Sprintf("tenants=%d", tenants), func(b *testing.B) {
+			scheme := runtime.NewScheme()
+			for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, capsulev1beta2.AddToScheme} {
+				if err := add(scheme); err != nil {
+					b.Fatal(err)
+				}
+			}
+			now := metav1.Now()
+			quota := &capsulev1beta2.GlobalResourceQuota{
+				Name: "quota", UID: "quota-uid", Finalizers: []string{"test.projectcapsule.dev/hold"}, DeletionTimestamp: &now,
+				Spec: capsulev1beta2.GlobalResourceQuotaSpec{
+					NamespaceSelectors: []selectors.NamespaceSelector{{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{meta.TenantLabel: "tenant-a"}}}},
+					Quota:              corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}},
+				},
+			}
+			objects := []client.Object{quota}
+			for i := range tenants {
+				name := fmt.Sprintf("unrelated-%d", i)
+				objects = append(objects, &capsulev1beta2.Tenant{Name: name}, &corev1.Namespace{Name: name})
+			}
+			calls := &mockclient.CallCounter{}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(quota, &capsulev1beta2.QuantityLedger{}).WithInterceptorFuncs(calls.Interceptors()).Build()
+			r := &Controller{Client: c, reader: c, log: logr.Discard(), metrics: metrics.NewGlobalResourceQuotaRecorder()}
+			req := reconcile.Request{Name: quota.Name}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := r.Reconcile(b.Context(), req); err != nil {
+					b.Fatal(err)
+				}
+			}
+			calls.Report(b)
+		})
+	}
+}

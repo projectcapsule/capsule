@@ -286,3 +286,37 @@ func TestProcessedItems_ReplaceScope_EmptyDropsScopeOnly(t *testing.T) {
 		t.Fatalf("expected only the out of scope item to survive, got %+v", p)
 	}
 }
+
+func TestProcessedItems_UpdateItems_BulkMergePreservesOrderAndConcurrentEntries(t *testing.T) {
+	now := metav1.NewTime(time.Now())
+
+	existingA := mkItem("tenant-a", "ns-a", "cm-a", "ConfigMap", metav1.ConditionFalse, "Failed", "old", false, metav1.Time{})
+	concurrentB := mkItem("tenant-a", "ns-b", "cm-b", "ConfigMap", metav1.ConditionTrue, "Ready", "concurrent", true, now)
+	existingC := mkItem("tenant-a", "ns-a", "cm-c", "ConfigMap", metav1.ConditionTrue, "Ready", "keep-pos", true, now)
+
+	p := meta.ProcessedItems{existingA, concurrentB, existingC}
+
+	updatedA := mkItem("tenant-a", "ns-a", "cm-a", "ConfigMap", metav1.ConditionTrue, "Ready", "fixed", true, now)
+	newD := mkItem("tenant-a", "ns-a", "cm-d", "ConfigMap", metav1.ConditionTrue, "Ready", "added-first", true, now)
+	newDAgain := mkItem("tenant-a", "ns-a", "cm-d", "ConfigMap", metav1.ConditionTrue, "Ready", "added-latest", true, now)
+
+	p.UpdateItems(meta.ProcessedItems{updatedA, newD, newDAgain})
+
+	want := []gvk.ResourceID{
+		existingA.ResourceID,
+		concurrentB.ResourceID,
+		existingC.ResourceID,
+		newD.ResourceID,
+	}
+	if len(p) != len(want) {
+		t.Fatalf("expected %d items, got %d: %+v", len(want), len(p), p)
+	}
+	for i := range want {
+		if p[i].ResourceID != want[i] {
+			t.Fatalf("at index %d: expected %v, got %v", i, want[i], p[i].ResourceID)
+		}
+	}
+	if p[0].Message != "fixed" || p[1].Message != "concurrent" || p[3].Message != "added-latest" {
+		t.Fatalf("unexpected merged conditions: %+v", p)
+	}
+}

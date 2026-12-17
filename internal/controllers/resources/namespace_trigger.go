@@ -90,7 +90,7 @@ func (r *NamespaceTrigger) SetupWithManager(mgr ctrl.Manager, ctrlConfig utils.C
 
 	r.processor = processor.Processor{
 		Applied:                      r.applied,
-		ReplicationOwners:            ssa.NewReplicationOwnerResolver(mgr.GetClient(), mgr.GetAPIReader()),
+		ReplicationOwners:            ssa.NewReplicationOwnerResolver(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetRESTMapper()),
 		Conditions:                   r.conditions,
 		Configuration:                r.configuration,
 		GatherClient:                 r.reader,
@@ -387,6 +387,7 @@ func (r *NamespaceTrigger) replicateGlobal(
 	owner := meta.GetLooseOwnerReference(tntResource)
 	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, &owner)
 	opts.Sources = sources
+	r.globalStatus.bindCallbacks(&opts, tntResource, scope)
 
 	items, reconcileErr := r.processor.ReconcileNamespace(
 		ctx,
@@ -447,11 +448,12 @@ func (r *NamespaceTrigger) replicateNamespaced(
 		return fmt.Errorf("replication cleanup has not been initialized")
 	}
 
-	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil)
-	opts.Sources = sources
-
 	// A TenantResource is namespaced, hence it cannot own objects living in another
 	// Namespace: no owner reference is set, mirroring the full reconciliation.
+	opts := replicationProcessorOptions(tntResource, &tntResource.Spec.TenantResourceCommonSpec, nil)
+	opts.Sources = sources
+	r.namespacedStatus.bindCallbacks(&opts, tntResource, scope)
+
 	items, reconcileErr := r.processor.ReconcileNamespace(
 		ctx,
 		log,
