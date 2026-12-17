@@ -26,4 +26,7 @@ jobs:
         env:
           COMMIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           COMMIT_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: devbox run -- task lint:commits
+        run: |
+          git config user.name CI
+          git config user.email ci@example.com
+          devbox run -- task lint:commits

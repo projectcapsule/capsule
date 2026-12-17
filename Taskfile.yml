@@ -711,8 +711,8 @@ tasks:
       - task: image:build
       - task: dev:gateway-api
       - task: dev:snapshot-crds
+      - task: e2e:load-image
       - |
-        task e2e-load-image
         # Replace a stale charts/capsule/charts/*.tgz: an archive that does not match
         # Chart.lock is rendered unconditionally, ignoring proxy.enabled.
         helm dependency build "$CHART" --skip-refresh
@@ -779,9 +779,9 @@ tasks:
       - e2e-install-openshift
     cmds:
       - task: image:build
+      - helm dependency build "$CHART" --skip-refresh
+      - task: e2e:load-image-openshift
       - |
-        helm dependency build "$CHART" --skip-refresh
-        task e2e-load-image-openshift
         kubectl label clusterrole admin projectcapsule.dev/aggregate-to-controller=true --overwrite
         helm upgrade \
             --dependency-update \
@@ -1015,6 +1015,11 @@ tasks:
         task dev:openshift
         task e2e:install-openshift
     env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      KO_PLATFORM: '{{.KO_PLATFORM}}'
+      KO_TAGS: '{{.KO_TAGS}}'
+      CHART: '{{.CHART}}'
       MICROSHIFT_CLIENT_KUBECONFIG: '{{.MICROSHIFT_CLIENT_KUBECONFIG}}'
       MICROSHIFT_TAG: '{{.MICROSHIFT_TAG}}'
       MICROSHIFT_INSTALLER_TAG: '{{.MICROSHIFT_INSTALLER_TAG}}'
@@ -1027,7 +1032,7 @@ tasks:
     cmds:
       - task: e2e:check-runner
       - task: e2e:build-openshift
-      - KUBECONFIG="$MICROSHIFT_CLIENT_KUBECONFIG" E2E_OPENSHIFT=true FILTER="$FILTER && !skip-on-openshift" task e2e:exec
+      - KUBECONFIG="$MICROSHIFT_CLIENT_KUBECONFIG" E2E_OPENSHIFT=true FILTER="$FILTER && !skip-on-openshift" task e2e:exec -- {{.CLI_ARGS}}
     env:
       VERSION: '{{.VERSION}}'
       CAPSULE_IMG: '{{.CAPSULE_IMG}}'
