@@ -34,7 +34,7 @@ fi
 
 kubectl config use-context "${KUBE_CONTEXT}" >/dev/null
 
-make -C "${ROOT_DIR}" ko-build-capsule \
+devbox run --config "${ROOT_DIR}" -- task --dir "${ROOT_DIR}" image:build \
   CAPSULE_IMG="${CAPSULE_IMAGE}" \
   VERSION="${CAPSULE_TAG}"
 

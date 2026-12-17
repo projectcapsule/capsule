@@ -1,0 +1,46 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.18.4/.schema/devbox.schema.json",
+  "packages": {
+    "go": "1.27.4",
+    "go-task": "3.53.1",
+    "prek": "0.5.11",
+    "kubernetes-controller-tools": "0.23.0",
+    "ko": "0.19.1",
+    "golangci-lint": "2.15.0",
+    "actionlint": "1.7.12",
+    "shellcheck": "0.11.0",
+    "kubernetes-helm": "4.3.2",
+    "kubernetes-helmPlugins.helm-schema": "2.6.1",
+    "helm-docs": "1.14.2",
+    "kubectl": "1.37.2",
+    "kind": "0.33.0",
+    "cocogitto": "7.0.0",
+    "goreleaser": "2.20.3",
+    "git": "2.56.1",
+    "bash": "5",
+    "chart-testing": "3.15.0",
+    "yamllint": "1.38.0",
+    "jq": "1.8.2",
+    "openssl": "3.6.4",
+    "curl": "8.23.0",
+    "zizmor": "1.33.1",
+    "gotestsum": "1.13.0",
+    "syft": "1.57.2",
+    "gum": "2.0.2",
+    "gettext": "0.26",
+    "yq-go": "4.54.1",
+    "coreutils": "9.8"
+  },
+  "env": {
+    "GOTOOLCHAIN": "local",
+    "NWA_VERSION": "v0.8.1"
+  },
+  "nixpkgs": {
+    "commit": "8edc0c72e3a38faf5434e40d1f19431125fe4b30"
+  },
+  "shell": {
+    "init_hook": [
+      "export HELM_PLUGINS=\"$DEVBOX_PACKAGES_DIR\""
+    ]
+  }
+}

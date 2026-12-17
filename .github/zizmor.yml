@@ -1,0 +1,4 @@
+rules:
+  self-repository:
+    # actionlint does not support GitHub's `$/...` self-repository syntax yet.
+    disable: true

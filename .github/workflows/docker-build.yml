@@ -2,46 +2,54 @@ name: Build images
 permissions: {}
 on:
   pull_request:
-    branches:
-      - "*"
+    branches: ['*']
     paths:
       - '.github/workflows/docker-*.yml'
+      - 'Taskfile.yml'
+      - 'devbox.json'
+      - 'devbox.lock'
       - 'api/**'
-      - 'controllers/**'
+      - 'cmd/**'
+      - 'internal/**'
       - 'pkg/**'
-      - 'e2e/*'
       - '.ko.yaml'
       - 'go.*'
-      - 'main.go'
-      - 'Makefile'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-images:
-    runs-on: ubuntu-latest
     permissions:
-      security-events: write
-      actions: read
       contents: read
+    uses: projectcapsule/github-actions/.github/workflows/build-ko.yml@0d1ac31880779ee0db1764e9bff77400d1a51dd9
+    with:
+      component: capsule
+      image: ghcr.io/${{ github.repository_owner }}/capsule
+      taskfile-target: image:export
+      platforms: linux/amd64,linux/arm64
+  scan:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: ko build
-        run: VERSION=${{ github.sha }} make ko-build-all
-      - name: Trivy Scan Image
+      - name: Trivy repository scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          scan-type: 'fs'
+          scan-type: fs
           ignore-unfixed: true
-          format: 'sarif'
-          output: 'trivy-results.sarif'
-          severity: 'CRITICAL,HIGH'
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
         env:
-          # Trivy is returning TOOMANYREQUESTS
-          # See: https://github.com/aquasecurity/trivy-action/issues/389#issuecomment-2385416577
-          TRIVY_DB_REPOSITORY: 'public.ecr.aws/aquasecurity/trivy-db:2'
-      - name: Upload Trivy scan results to GitHub Security tab
+          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db:2
+      - name: Upload scan results
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: 'trivy-results.sarif'
+          sarif_file: trivy-results.sarif

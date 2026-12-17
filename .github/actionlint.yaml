@@ -1,0 +1,5 @@
+# Pinned actionlint predates the hosted image and larger runner labels.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-latest-8-cores

@@ -1,0 +1,1287 @@
+version: "3"
+silent: true
+set:
+  - errexit
+  - nounset
+  - pipefail
+dotenv:
+  - .env
+vars:
+  GIT_VERSION:
+    sh: git describe --abbrev=0 --tags --match "v*" 2>/dev/null || git rev-parse --short HEAD
+  VERSION: '{{.VERSION | default .GIT_VERSION}}'
+  REGISTRY: '{{.REGISTRY | default "ghcr.io"}}'
+  REPOSITORY: '{{.REPOSITORY | default "projectcapsule/capsule"}}'
+  CAPSULE_IMG: '{{.CAPSULE_IMG | default (printf "%s/%s" .REGISTRY .REPOSITORY)}}'
+  GOHOSTARCH:
+    sh: go env GOHOSTARCH
+  KO_PLATFORM: '{{.KO_PLATFORM | default (printf "linux/%s" .GOHOSTARCH)}}'
+  PLATFORMS: '{{.PLATFORMS | default "linux/amd64,linux/arm64"}}'
+  KO_TAGS: '{{.KO_TAGS | default .VERSION}}'
+  GIT_HEAD_COMMIT:
+    sh: git rev-parse --short HEAD
+  GIT_MODIFIED:
+    sh: if git diff --quiet && git diff --cached --quiet; then printf ""; else printf .dirty; fi
+  GIT_REPO:
+    sh: git config --get remote.origin.url || true
+  BUILD_DATE:
+    sh: git log -1 --format=%cI
+  CLUSTER_NAME: '{{.CLUSTER_NAME | default "capsule"}}'
+  KUBERNETES_SUPPORTED_VERSION: '{{.KUBERNETES_SUPPORTED_VERSION | default "v1.36.1"}}'
+  MICROSHIFT_VERSION: '{{.MICROSHIFT_VERSION | default "4.22"}}'
+  MICROSHIFT_TAG_4_21: 4.21.0_g29f429c21_4.21.0_okd_scos.ec.15
+  MICROSHIFT_TAG_4_22: 4.22.0_202612010625_ge84984c70_4.22.0_okd_scos.ec.16
+  MICROSHIFT_TAG_5_0: 5.0.0_202610291612.p0_g0f0de241c_5.0.0_okd_scos.7
+  MICROSHIFT_TAG: '{{.MICROSHIFT_TAG | default (index . (printf "MICROSHIFT_TAG_%s" (replace "." "_" .MICROSHIFT_VERSION)))}}'
+  MICROSHIFT_INSTALLER_TAG: '{{.MICROSHIFT_INSTALLER_TAG | default .MICROSHIFT_TAG_4_22}}'
+  MICROSHIFT_KUBECONFIG: '{{.MICROSHIFT_KUBECONFIG | default "/var/lib/microshift/resources/kubeadmin/kubeconfig"}}'
+  MICROSHIFT_CLIENT_KUBECONFIG: '{{.MICROSHIFT_CLIENT_KUBECONFIG | default (printf "%s/.task/microshift.kubeconfig" .ROOT_DIR)}}'
+  API_GW_VERSION: v1.7.0
+  API_GW_LOOKUP: kubernetes-sigs/gateway-api
+  SNAPSHOTTER_VERSION: v8.7.1
+  SNAPSHOTTER_LOOKUP: kubernetes-csi/external-snapshotter
+  GRAFANA_VERSION: v5.26.0
+  GRAFANA_LOOKUP: grafana/grafana-operator
+  PROMETHEUS_VERSION: v0.95.2
+  PROMETHEUS_LOOKUP: prometheus-operator/prometheus-operator
+  FLUX_SETUP_TARGET: '{{.FLUX_SETUP_TARGET | default "dev-setup-fluxcd"}}'
+  HELM_RELEASES_WAIT_TIMEOUT_SECONDS: '{{.HELM_RELEASES_WAIT_TIMEOUT_SECONDS | default "900"}}'
+  DEV_SETUP_TIMEOUT: '{{.DEV_SETUP_TIMEOUT | default "10m"}}'
+  LAPTOP_HOST_IP: '{{.LAPTOP_HOST_IP | default ""}}'
+  CHART: '{{.CHART | default "./charts/capsule"}}'
+  CHART_VERSION: '{{.CHART_VERSION | default ""}}'
+  ENTERPRISE_VERSION: '{{.ENTERPRISE_VERSION | default ""}}'
+  ENTERPRISE_REGISTRY: '{{.ENTERPRISE_REGISTRY | default "registry.projectcapsule.dev"}}'
+  DRY_RUN: '{{.DRY_RUN | default "false"}}'
+  FILTER: '{{.FILTER | default "&& !skip"}}'
+  E2E_PHASE: '{{.E2E_PHASE | default "all"}}'
+  E2E_PROCS: '{{.E2E_PROCS | default ""}}'
+  E2E_ARGS: '{{.E2E_ARGS | default ""}}'
+  CONTROLLER_COMMAND: '{{.CONTROLLER_COMMAND | default "core"}}'
+  RUN_ARGS: '{{.RUN_ARGS | default "--zap-log-level 4 --client-connection-burst=1000 --client-connection-qps=2000.0 --workers=8"}}'
+  LD_FLAGS: -X github.com/projectcapsule/capsule/internal/version.Version={{.VERSION}} -X github.com/projectcapsule/capsule/internal/version.GitCommit={{.GIT_HEAD_COMMIT}} -X github.com/projectcapsule/capsule/internal/version.GitTag={{.VERSION}} -X github.com/projectcapsule/capsule/internal/version.GitDirty={{.GIT_MODIFIED}} -X github.com/projectcapsule/capsule/internal/version.BuildTime={{.BUILD_DATE}} -X github.com/projectcapsule/capsule/internal/version.GitRepo={{.GIT_REPO}}
+tasks:
+  default:
+    desc: List available tasks.
+    aliases:
+      - help
+    cmds:
+      - task --list
+
+  license-headers:
+    desc: Update source license headers using the existing NWA configuration.
+    cmds:
+      - go run "github.com/B1NARY-GR0UP/nwa@$NWA_VERSION" config
+
+  fmt:
+    desc: Format Go sources.
+    cmds:
+      - golangci-lint fmt
+
+  vet:
+    desc: Run go vet.
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: Lint Go sources.
+    aliases:
+      - golint
+    cmds:
+      - golangci-lint run -c .golangci.yaml --timeout=5m
+
+  lint:fix:
+    desc: Apply Go lint and formatting fixes.
+    aliases:
+      - golint-fix
+    cmds:
+      - golangci-lint fmt
+      - golangci-lint run -c .golangci.yaml --fix --timeout=5m
+
+  lint:config:
+    desc: Validate the Go linter configuration.
+    cmds:
+      - golangci-lint config verify
+
+  lint:files:
+    desc: Check file hygiene and syntax without rewriting files.
+    cmds:
+      - prek run --stage manual --group files {{if .CLI_ARGS}}--files {{.CLI_ARGS}}{{else}}--all-files{{end}}
+
+  lint:yaml:
+    desc: Lint YAML using the repository configuration.
+    cmds:
+      - yamllint -c .github/configs/lintconf.yaml .
+
+  lint:actions:
+    desc: Validate GitHub Actions and inline shell scripts.
+    cmds:
+      - actionlint -pyflakes=''
+
+  lint:zizmor:
+    desc: Security-lint GitHub Actions workflows and composite actions.
+    aliases:
+      - lint-zizmor
+    cmds:
+      - zizmor .github/
+
+  lint:zizmor-fix:
+    desc: Apply zizmor fixes to GitHub Actions workflows and composite actions.
+    aliases:
+      - lint-zizmor-fix
+    cmds:
+      - zizmor .github/ --fix=all
+
+  lint:commit-message:
+    desc: Validate a commit-message file supplied after --.
+    cmds:
+      - |
+        # Keep the existing repository's commit types while using Cocogitto for syntax.
+        message=$(cat {{.CLI_ARGS | default "-"}})
+        subject=${message%%$'\n'*}
+        case "$subject" in
+          Merge\ *|Revert\ *|fixup\!*|squash\!*) exit 0 ;;
+        esac
+        if [[ ! "$subject" =~ ^(chore|ci|docs|feat|test|fix|sec)(\([^\(\)]+\))?\!?:\  ]]; then
+          echo 'Expected a Conventional Commit with type chore, ci, docs, feat, test, fix or sec.' >&2
+          exit 1
+        fi
+        printf '%s\n' "$message" | cog verify --ignore-merge-commits --file -
+
+  lint:commits:
+    desc: Validate commits between COMMIT_BASE and COMMIT_HEAD.
+    cmds:
+      - |
+        : "${COMMIT_HEAD:=HEAD}"
+        if [[ -z "${COMMIT_BASE:-}" || "$COMMIT_BASE" =~ ^0+$ ]]; then
+          commits=$(git rev-list -1 "$COMMIT_HEAD" --)
+        else
+          commits=$(git rev-list "$COMMIT_BASE..$COMMIT_HEAD" --)
+        fi
+        while IFS= read -r commit; do
+          [[ -n "$commit" ]] || continue
+          git show -s --format=%B "$commit" -- | task lint:commit-message -- -
+        done <<< "$commits"
+
+  hooks:install:
+    desc: Install prek pre-commit and commit-msg hooks.
+    cmds:
+      - prek install --force --hook-type pre-commit --hook-type commit-msg
+
+  hooks:check:
+    desc: Run all pre-commit hooks on tracked files.
+    cmds:
+      - prek run --all-files
+
+  test:clean:
+    desc: Clear the Go test cache.
+    aliases:
+      - test-clean
+    cmds:
+      - go clean -testcache
+
+  generate:
+    desc: Generate DeepCopy methods.
+    run: once
+    cmds:
+      - controller-gen object:headerFile=hack/boilerplate.go.txt paths=./...
+
+  manifests:
+    desc: Generate Capsule CRDs.
+    run: once
+    cmds:
+      - task: generate
+      - controller-gen crd paths=./... output:crd:artifacts:config=charts/capsule/crds
+
+  mocks:
+    desc: Generate controller-runtime client mocks.
+    run: once
+    cmds:
+      - go tool mockgen -destination internal/mocks/client/mock.go sigs.k8s.io/controller-runtime/pkg/client Client,SubResourceWriter,Reader
+
+  verify-generated:
+    desc: Check API code, CRDs and mocks for drift.
+    cmds:
+      - task: generate
+      - task: manifests
+      - task: mocks
+      - git diff --exit-code -- api pkg charts/capsule/crds internal/mocks
+      - test -z "$(git ls-files --others --exclude-standard -- api pkg charts/capsule/crds internal/mocks)"
+
+  test:
+    desc: Run unit tests with race detection and coverage.
+    aliases:
+      - test:unit
+    env:
+      TEST_PACKAGES: '{{.TEST_PACKAGES | default ""}}'
+    cmds:
+      - |
+        packages=${TEST_PACKAGES:-$(go list ./... | grep -v /e2e)}
+        gotestsum --format pkgname-and-test-fails --packages="$packages" -- -race -coverprofile coverage.out {{.CLI_ARGS}}
+
+  build:
+    desc: Build the Capsule controller.
+    aliases:
+      - all
+      - manager
+    cmds:
+      - mkdir -p bin
+      - go build -trimpath -ldflags "$LD_FLAGS" -o bin/manager ./cmd/controller/
+    env:
+      LD_FLAGS: '{{.LD_FLAGS}}'
+
+  run:
+    desc: Run the core or replications controller against the current context.
+    aliases:
+      - controller-dev-start
+    env:
+      CONTROLLER_COMMAND: '{{.CONTROLLER_COMMAND}}'
+      NAMESPACE: capsule-system
+      SERVICE_ACCOUNT: capsule
+    cmds:
+      - go run ./cmd/controller/ "$CONTROLLER_COMMAND" {{.RUN_ARGS}} {{.CLI_ARGS}}
+
+  fix:
+    desc: Apply standard Go modernization fixes.
+    aliases:
+      - gofix
+    cmds:
+      - go fix ./...
+
+  fmt:imports:
+    desc: Format Go sources and imports.
+    aliases:
+      - goimports
+    cmds:
+      - task: fmt
+
+  bench:controllers:
+    desc: Benchmark reconciliation using populated fake clients.
+    aliases:
+      - bench-controllers
+    env:
+      BENCH_FILTER: '{{.BENCH_FILTER | default "^BenchmarkController"}}'
+      BENCH_TIME: '{{.BENCH_TIME | default "1s"}}'
+      BENCH_COUNT: '{{.BENCH_COUNT | default "5"}}'
+    cmds:
+      - go test -p 1 ./internal/controllers/... -run '^$' -bench "${BENCH_FILTER:-^BenchmarkController}" -benchmem -benchtime "${BENCH_TIME:-1s}" -count "${BENCH_COUNT:-5}" {{.CLI_ARGS}}
+
+  release:check:
+    desc: Validate and build release artifacts without publishing.
+    aliases:
+      - test-release
+    cmds:
+      - goreleaser check
+      - goreleaser release --skip=publish,sign --snapshot --clean --parallelism 2
+
+  tools:image-export:
+    internal: true
+    desc: Install pinned ko for the isolated release build.
+    status:
+      - test -x "{{.ROOT_DIR}}/bin/release/ko"
+    env:
+      GOBIN: '{{.ROOT_DIR}}/bin/release'
+    cmds:
+      - go install github.com/google/ko@v0.19.1
+
+  image:export:
+    desc: Export the multi-platform OCI image and native SBOMs without publishing.
+    deps:
+      - tools:image-export
+    env:
+      PLATFORMS: '{{.PLATFORMS}}'
+      KO_TAGS: '{{.KO_TAGS | default .VERSION}}'
+      LD_FLAGS: '{{.LD_FLAGS}}'
+      EXPORT_DIR: '{{.EXPORT_DIR | default (printf "%s/dist/images/capsule" .ROOT_DIR)}}'
+      KO_DOCKER_REPO: '{{.KO_DOCKER_REPO | default .CAPSULE_IMG}}'
+    cmds:
+      - |
+        case "$KO_DOCKER_REPO" in
+          ko.local|ko.local/*)
+            echo 'ko.local loads Docker images; use a registry image name for an OCI export.' >&2
+            exit 1 ;;
+        esac
+        if [[ -e "$EXPORT_DIR/image" || -e "$EXPORT_DIR/sbom" ]]; then
+          echo 'Use a fresh EXPORT_DIR for each image export.' >&2
+          exit 1
+        fi
+        mkdir -p .task "$EXPORT_DIR/sbom"
+        staging=.task/ko-export-capsule
+        mkdir "$staging"
+        trap 'rm -rf -- "$staging"' EXIT
+        "{{.ROOT_DIR}}/bin/release/ko" build ./cmd/controller --bare --tags="$KO_TAGS" --push=false --platform="$PLATFORMS" --oci-layout-path="$staging/image" --sbom-dir="$EXPORT_DIR/sbom"
+        mv -- "$staging/image" "$EXPORT_DIR/image"
+
+  registry:login:
+    desc: Authenticate ko using REGISTRY_USERNAME and REGISTRY_PASSWORD.
+    aliases:
+      - ko-login
+    env:
+      REGISTRY: '{{.REGISTRY}}'
+    cmds:
+      - printf '%s' "${REGISTRY_PASSWORD:?REGISTRY_PASSWORD is required}" | ko login "$REGISTRY" --username "${REGISTRY_USERNAME:?REGISTRY_USERNAME is required}" --password-stdin
+
+  image:sign:
+    desc: Sign an immutable IMAGE_REF with Cosign.
+    env:
+      IMAGE_REF: '{{.IMAGE_REF | default ""}}'
+    cmds:
+      - |
+        : "${IMAGE_REF:?Set IMAGE_REF to an immutable image reference}"
+        [[ "$IMAGE_REF" =~ ^[^[:space:]@]+@sha256:[a-f0-9]{64}$ ]] || { echo 'IMAGE_REF must include a sha256 digest' >&2; exit 1; }
+        cosign sign --yes "$IMAGE_REF"
+
+  image:build:
+    desc: Build the controller image locally without publishing.
+    aliases:
+      - ko-build-all
+      - ko-build-capsule
+    run: once
+    env:
+      LD_FLAGS: '{{.LD_FLAGS}}'
+      KO_PLATFORM: '{{.KO_PLATFORM}}'
+      KO_TAGS: '{{.KO_TAGS}}'
+      KO_DOCKER_REPO: '{{.CAPSULE_IMG}}'
+    cmds:
+      - ko build ./cmd/controller --bare --tags="latest,$KO_TAGS" --local --push=false --platform="$KO_PLATFORM"
+
+  image:push:
+    desc: Publish the controller image (authenticate first).
+    aliases:
+      - ko-publish-all
+      - ko-publish-capsule
+    env:
+      LD_FLAGS: '{{.LD_FLAGS}}'
+      PLATFORMS: '{{.PLATFORMS}}'
+      KO_TAGS: '{{.KO_TAGS}}'
+      KO_DOCKER_REPO: '{{.CAPSULE_IMG}}'
+    cmds:
+      - ko build ./cmd/controller --bare --tags="latest,$KO_TAGS" --push=true --platform="$PLATFORMS"
+
+  helm:dependencies:
+    desc: Resolve chart dependencies from Chart.lock.
+    run: once
+    cmds:
+      - helm dependency build "$CHART" --skip-refresh
+    env:
+      CHART: '{{.CHART}}'
+
+  helm:docs:
+    desc: Generate Helm chart documentation.
+    aliases:
+      - helm-docs
+    cmds:
+      - helm-docs --chart-search-root charts
+
+  helm:schema:
+    desc: Generate the Helm values JSON schema with the locked plugin.
+    aliases:
+      - helm-schema
+    dir: charts/capsule
+    cmds:
+      - helm schema --use-helm-docs
+
+  helm:lint:
+    desc: Lint the chart with chart-testing.
+    aliases:
+      - helm-lint
+    cmds:
+      - task: helm:dependencies
+      - ct lint --config .github/configs/ct.yaml --validate-yaml=false --all --debug
+
+  helm:verify:
+    desc: Check chart documentation and values schema for drift.
+    cmds:
+      - task: helm:docs
+      - task: helm:schema
+      - git diff --exit-code -- charts/capsule/README.md charts/capsule/values.schema.json
+      - test -z "$(git ls-files --others --exclude-standard -- charts/capsule/README.md charts/capsule/values.schema.json)"
+
+  dev:build:
+    desc: Create a development Kind cluster.
+    aliases:
+      - dev-build
+    cmds:
+      - |
+        kind create cluster --wait=60s --name ${CLUSTER_NAME} --image kindest/node:${KUBERNETES_SUPPORTED_VERSION} --config ./hack/kind-cluster.yaml
+        kubectl apply --force-conflicts --server-side=true -f ./e2e/rbac.yaml
+        task dev:gateway-api
+    env:
+      CLUSTER_NAME: '{{.CLUSTER_NAME}}'
+      KUBERNETES_SUPPORTED_VERSION: '{{.KUBERNETES_SUPPORTED_VERSION}}'
+
+  dev:destroy:
+    desc: Delete only the named development Kind cluster.
+    aliases:
+      - dev-destroy
+    cmds:
+      - kind delete cluster --name ${CLUSTER_NAME}
+    env:
+      CLUSTER_NAME: '{{.CLUSTER_NAME}}'
+
+  dev:gateway-api:
+    desc: Install Gateway API CRDs.
+    aliases:
+      - dev-install-gw-api-crds
+    cmds:
+      - kubectl apply --force-conflicts --server-side=true -f https://github.com/${API_GW_LOOKUP}/releases/download/${API_GW_VERSION}/standard-install.yaml
+    env:
+      API_GW_VERSION: '{{.API_GW_VERSION}}'
+      API_GW_LOOKUP: '{{.API_GW_LOOKUP}}'
+
+  dev:snapshot-crds:
+    desc: Install snapshot CRDs only when absent.
+    aliases:
+      - dev-install-snapshot-crds
+    cmds:
+      - |
+        kubectl get crd volumesnapshots.snapshot.storage.k8s.io >/dev/null 2>&1 || \
+        kubectl apply --server-side=true \
+          -f https://raw.githubusercontent.com/${SNAPSHOTTER_LOOKUP}/${SNAPSHOTTER_VERSION}/client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml \
+          -f https://raw.githubusercontent.com/${SNAPSHOTTER_LOOKUP}/${SNAPSHOTTER_VERSION}/client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml \
+          -f https://raw.githubusercontent.com/${SNAPSHOTTER_LOOKUP}/${SNAPSHOTTER_VERSION}/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml
+    env:
+      SNAPSHOTTER_VERSION: '{{.SNAPSHOTTER_VERSION}}'
+      SNAPSHOTTER_LOOKUP: '{{.SNAPSHOTTER_LOOKUP}}'
+
+  dev:grafana-crds:
+    desc: Install Grafana Operator CRDs.
+    aliases:
+      - dev-install-grafana-operator-crds
+    cmds:
+      - kubectl apply --force-conflicts --server-side=true -f https://github.com/grafana/grafana-operator/releases/download/${GRAFANA_VERSION}/crds.yaml
+    env:
+      GRAFANA_VERSION: '{{.GRAFANA_VERSION}}'
+
+  dev:prometheus-crds:
+    desc: Install Prometheus Operator APIs.
+    aliases:
+      - dev-install-prometheus-crds
+    cmds:
+      - kubectl apply --force-conflicts --server-side=true -f https://github.com/prometheus-operator/prometheus-operator/releases/download/${PROMETHEUS_VERSION}/bundle.yaml
+    env:
+      PROMETHEUS_VERSION: '{{.PROMETHEUS_VERSION}}'
+
+  dev:cert-manager:
+    desc: Install cert-manager through Flux.
+    aliases:
+      - dev-setup-cert-manager
+    cmds:
+      - task "$FLUX_SETUP_TARGET"
+      - kubectl kustomize --load-restrictor='LoadRestrictionsNone' hack/distro/cert-manager | envsubst | kubectl apply -f -
+    env:
+      FLUX_SETUP_TARGET: '{{.FLUX_SETUP_TARGET}}'
+
+  dev:flux:
+    desc: Install Flux for Kubernetes.
+    aliases:
+      - dev-setup-fluxcd
+    cmds:
+      - kubectl kustomize --load-restrictor='LoadRestrictionsNone' hack/distro/fluxcd | envsubst | kubectl apply -f -
+
+  dev:flux-openshift:
+    desc: Install the OpenShift Flux overlay.
+    aliases:
+      - dev-setup-fluxcd-openshift
+    cmds:
+      - kubectl kustomize --load-restrictor='LoadRestrictionsNone' hack/distro/overlays/openshift | envsubst | kubectl apply -f -
+
+  dev:openshift:
+    desc: Install OpenShift test permissions and namespace cleanup.
+    aliases:
+      - dev-setup-openshift-specifics
+    cmds:
+      - |
+        kubectl apply --force-conflicts --server-side=true -f ./e2e/rbac.yaml
+        kubectl apply -f hack/distro/openshift/extend-admin-role.yaml
+        kubectl apply -f hack/distro/openshift/capsule-namespace-deleter.yaml
+
+  dev:flux-handoff:
+    desc: Hand a Flux-managed Capsule release over to local development.
+    aliases:
+      - dev-setup-flux-handoff
+    cmds:
+      - task: dev:cert-manager
+      - |
+        test -n "$LAPTOP_HOST_IP" || { echo "LAPTOP_HOST_IP must be set before handing the Capsule release over to local development" >&2; exit 1; }
+        if kubectl get helmrelease capsule --namespace flux-system >/dev/null 2>&1; then \
+          echo "Waiting for the Flux-managed Capsule release to become ready..."; \
+          kubectl wait helmrelease/capsule --namespace flux-system --for=condition=ready --timeout=${DEV_SETUP_TIMEOUT}; \
+          echo "Deleting flux-system/capsule before installing the local development release..."; \
+          kubectl delete helmrelease capsule --namespace flux-system --wait=true --timeout=${DEV_SETUP_TIMEOUT}; \
+        else \
+          echo "No Flux-managed Capsule HelmRelease found; continuing with the local development release"; \
+        fi
+    env:
+      DEV_SETUP_TIMEOUT: '{{.DEV_SETUP_TIMEOUT}}'
+      LAPTOP_HOST_IP: '{{.LAPTOP_HOST_IP}}'
+
+  dev:wait:
+    desc: Wait for dependency HelmReleases.
+    aliases:
+      - wait-for-helmreleases
+    cmds:
+      - |
+        if ! kubectl wait --for=condition=Ready helmrelease --all --all-namespaces --timeout="${HELM_RELEASES_WAIT_TIMEOUT_SECONDS}s"; then
+          kubectl get helmrelease -A >&2 || true
+          kubectl describe helmrelease -A >&2 || true
+          kubectl get pods -A >&2 || true
+          exit 1
+        fi
+    env:
+      HELM_RELEASES_WAIT_TIMEOUT_SECONDS: '{{.HELM_RELEASES_WAIT_TIMEOUT_SECONDS}}'
+
+  dev:setup:
+    desc: Install Capsule with admission directed to the local controller.
+    aliases:
+      - dev-setup
+    cmds:
+      - task: dev:flux-handoff
+      - |
+        mkdir -p /tmp/k8s-webhook-server/serving-certs
+        cat > _tls.cnf <<EOF
+        [ req ]
+        default_bits       = 4096
+        distinguished_name = req_distinguished_name
+        req_extensions     = req_ext
+        [ req_distinguished_name ]
+        countryName                = SG
+        stateOrProvinceName        = SG
+        localityName               = SG
+        organizationName           = CAPSULE
+        commonName                 = CAPSULE
+        [ req_ext ]
+        subjectAltName = @alt_names
+        [alt_names]
+        IP.1   = ${LAPTOP_HOST_IP}
+        EOF
+        openssl req -newkey rsa:4096 -days 3650 -nodes -x509 \
+          -subj "/C=SG/ST=SG/L=SG/O=CAPSULE/CN=CAPSULE" \
+          -extensions req_ext \
+          -config _tls.cnf \
+          -keyout /tmp/k8s-webhook-server/serving-certs/tls.key \
+          -out /tmp/k8s-webhook-server/serving-certs/tls.crt
+        kubectl create secret tls capsule-tls -n capsule-system \
+          --cert=/tmp/k8s-webhook-server/serving-certs/tls.crt\
+          --key=/tmp/k8s-webhook-server/serving-certs/tls.key || true
+        rm -f _tls.cnf
+        chart_args=()
+        if [[ -n "$CHART_VERSION" ]]; then chart_args+=(--version="$CHART_VERSION"); fi
+        export WEBHOOK_URL="https://${LAPTOP_HOST_IP}:9443"; \
+        export CA_BUNDLE=`openssl base64 -in /tmp/k8s-webhook-server/serving-certs/tls.crt | tr -d '\n'`; \
+        helm upgrade "${chart_args[@]}" \
+          --dependency-update \
+          --force-conflicts \
+          --take-ownership \
+          --debug \
+          --install \
+          --namespace capsule-system \
+          --create-namespace \
+            --set 'proxy.enabled=false' \
+          --set 'proxy.certManager.generateCertificates=false' \
+          --set 'proxy.options.generateCertificates=true' \
+          --set 'crds.install=true' \
+          --set 'crds.exclusive=true'\
+          --set 'crds.createConfig=true'\
+          --set 'crds.createRBAC=true'\
+          --set 'crds.createDiagnostics=true'\
+          --set "monitoring.diagnostics.enabled=true"\
+          --set "manager.rbac.minimal=true"\
+          --set 'certManager.generateCertificates=false' \
+          --set 'tls.enableController=false' \
+          --set 'tls.create=false' \
+          --set rbac.resources.create=true \
+          --set-string 'rbac.resources.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set rbac.resourcepoolclaims.create=true \
+          --set-string 'rbac.resourcepoolclaims.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set rbac.customquotas.create=true \
+          --set-string 'rbac.customquotas.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set "webhooks.exclusive=true"\
+          --set "webhooks.service.url=${WEBHOOK_URL}" \
+          --set "webhooks.service.caBundle=${CA_BUNDLE}" \
+          --set "webhooks.hooks.nodes.enabled=true"\
+          --set 'webhooks.hooks.calculations.enabled=true' \
+          --set-string 'webhooks.hooks.calculations.rules[0].apiGroups[0]=' \
+          --set 'webhooks.hooks.calculations.rules[0].apiVersions[0]=v1' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[0]=CREATE' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[1]=UPDATE' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[2]=DELETE' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[0]=pods' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[1]=pods/status' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[2]=persistentvolumeclaims' \
+          --set 'webhooks.hooks.calculations.rules[0].scope=Namespaced' \
+          --set 'webhooks.hooks.calculations.namespaceSelector.matchLabels.env=e2e' \
+          capsule \
+          ${CHART}
+        mkdir -p ./hack/generated/ || true
+        kubectl label clusterrole admin projectcapsule.dev/aggregate-to-controller=true --overwrite
+        bash ./hack/kubeconfig-for-sa.sh ${CLUSTER_NAME} "capsule-system" "capsule" "./hack/generated/kubeconfig.yaml"
+        kubectl -n capsule-system scale deployment capsule-controller-manager --replicas=0 2>/dev/null || true
+    env:
+      CLUSTER_NAME: '{{.CLUSTER_NAME}}'
+      LAPTOP_HOST_IP: '{{.LAPTOP_HOST_IP}}'
+      CHART: '{{.CHART}}'
+      CHART_VERSION: '{{.CHART_VERSION}}'
+
+  dev:monitoring:
+    desc: Install the monitoring stack.
+    aliases:
+      - setup-monitoring
+    cmds:
+      - task: dev:flux
+      - |
+        kubectl kustomize --load-restrictor='LoadRestrictionsNone' hack/distro/monitoring | envsubst | kubectl apply -f -
+        kubectl kustomize --load-restrictor='LoadRestrictionsNone' hack/distro/monitoring/dashboards | kubectl apply -f -
+        task wait-for-helmreleases
+        printf "\n\033[32mAccess Grafana:\033[0m\n\n"
+        printf "  \033[1mkubectl port-forward svc/kube-prometheus-stack-grafana 9090:80 -n monitoring-system\033[0m\n\n"
+
+  dev:monitoring-proxy:
+    desc: Install monitoring with the host proxy.
+    aliases:
+      - dev-setup-monitoring
+    cmds:
+      - task: dev:monitoring
+      - kubectl kustomize --load-restrictor='LoadRestrictionsNone' hack/distro/host-proxy | envsubst | kubectl apply -f -
+
+  dev:argocd:
+    desc: Install Argo CD and the demo application.
+    aliases:
+      - dev-setup-argocd
+    cmds:
+      - task: dev:flux
+      - |
+        kubectl kustomize --load-restrictor='LoadRestrictionsNone' hack/distro/argocd | envsubst | kubectl apply -f -
+        task wait-for-helmreleases
+        kubectl kustomize --load-restrictor='LoadRestrictionsNone' hack/distro/argocd/application | envsubst | kubectl apply -f -
+        printf "\n\033[32mAccess ArgoCD:\033[0m\n\n"
+        printf "  \033[1mkubectl get secret -n argocd argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d\033[0m\n\n"
+        printf "  \033[1mkubectl port-forward svc/argocd-server 9091:80 -n argocd\033[0m\n\n"
+
+  dev:idea:
+    desc: Generate a local IDE run configuration.
+    aliases:
+      - controller-dev-idea-run-config
+    cmds:
+      - |
+        mkdir -p .idea/runConfigurations
+        args=$(jq -nr --arg value "$CONTROLLER_COMMAND $RUN_ARGS" '$value | @html')
+        cat > .idea/runConfigurations/controller.xml <<EOF
+        <component name="ProjectRunConfigurationManager">
+          <configuration default="false" name="controller" type="GoApplicationRunConfiguration" factoryName="Go Application">
+            <module name="capsule" />
+            <working_directory value="\$PROJECT_DIR\$" />
+            <kind value="PACKAGE" />
+            <package value="github.com/projectcapsule/capsule/cmd/controller" />
+            <parameters value="$args" />
+            <envs><env name="NAMESPACE" value="capsule-system" /><env name="SERVICE_ACCOUNT" value="capsule" /></envs>
+          </configuration>
+        </component>
+        EOF
+    env:
+      CONTROLLER_COMMAND: '{{.CONTROLLER_COMMAND}}'
+      RUN_ARGS: '{{.RUN_ARGS}}'
+
+  e2e:load-image:
+    desc: Load the built image into the named Kind cluster.
+    aliases:
+      - e2e-load-image
+    cmds:
+      - kind load docker-image "$IMAGE:$VERSION" --name "$CLUSTER_NAME"
+    env:
+      VERSION: '{{.VERSION}}'
+      IMAGE: '{{.IMAGE | default .CAPSULE_IMG}}'
+      CLUSTER_NAME: '{{.CLUSTER_NAME}}'
+
+  e2e:load-image-openshift:
+    desc: Load the built image into MicroShift CRI-O storage.
+    aliases:
+      - e2e-load-image-openshift
+    cmds:
+      - docker save "$IMAGE:$VERSION" | sudo podman load
+    env:
+      VERSION: '{{.VERSION}}'
+      IMAGE: '{{.IMAGE | default .CAPSULE_IMG}}'
+
+  e2e:install:
+    desc: Build and install this checkout for Kubernetes e2e tests.
+    aliases:
+      - e2e-install
+    cmds:
+      - task: image:build
+      - task: dev:gateway-api
+      - task: dev:snapshot-crds
+      - task: e2e:load-image
+      - |
+        # Replace a stale charts/capsule/charts/*.tgz: an archive that does not match
+        # Chart.lock is rendered unconditionally, ignoring proxy.enabled.
+        helm dependency build "$CHART" --skip-refresh
+        kubectl label clusterrole admin projectcapsule.dev/aggregate-to-controller=true --overwrite
+        helm upgrade \
+            --dependency-update \
+          --debug \
+          --install \
+          --namespace capsule-system \
+          --create-namespace \
+          --set 'replicaCount=2'\
+          --set 'manager.controllers.replications.replicaCount=2' \
+          --set 'manager.controllers.replications.resources=null' \
+          --set 'manager.controllers.replications.options.workers=4' \
+          --set 'manager.controllers.replications.options.clientConnectionQPS=2000' \
+          --set 'manager.controllers.replications.options.clientConnectionBurst=1000' \
+          --set 'certManager.generateCertificates=false' \
+          --set 'tls.enableController=true' \
+          --set 'tls.create=true' \
+          --set 'manager.image.pullPolicy=Never' \
+          --set 'manager.resources=null'\
+          --set-string "manager.image.registry=${CAPSULE_IMG%%/*}" \
+        --set-string "manager.image.repository=${CAPSULE_IMG#*/}" \
+        --set-string "manager.image.tag=${VERSION}" \
+          --set 'manager.livenessProbe.failureThreshold=10' \
+          --set-string 'manager.options.logLevel=5' \
+          --set 'manager.options.workers=4' \
+          --set 'manager.options.clientConnectionQPS=2000' \
+          --set 'manager.options.clientConnectionBurst=1000' \
+          --set 'manager.options.leaderElection.leaseDuration=60s' \
+          --set 'manager.options.leaderElection.renewDeadline=40s' \
+          --set 'manager.rbac.minimal=true' \
+          --set rbac.resources.create=true \
+          --set-string 'rbac.resources.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set rbac.resourcepoolclaims.create=true \
+          --set-string 'rbac.resourcepoolclaims.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set rbac.customquotas.create=true \
+          --set-string 'rbac.customquotas.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set 'webhooks.hooks.nodes.enabled=true' \
+          --set "webhooks.exclusive=true"\
+          --set 'webhooks.hooks.calculations.enabled=true' \
+          --set-string 'webhooks.hooks.calculations.rules[0].apiGroups[0]=' \
+          --set 'webhooks.hooks.calculations.rules[0].apiVersions[0]=v1' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[0]=CREATE' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[1]=UPDATE' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[2]=DELETE' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[0]=pods' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[1]=pods/status' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[2]=persistentvolumeclaims' \
+          --set 'webhooks.hooks.calculations.rules[0].scope=Namespaced' \
+          --set 'webhooks.hooks.calculations.namespaceSelector.matchLabels.env=e2e' \
+          capsule \
+          "$CHART"
+        kubectl rollout status deployment/capsule-controller-manager -n capsule-system --timeout=300s
+        kubectl rollout status deployment/capsule-replications-controller-manager -n capsule-system --timeout=300s
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      CHART: '{{.CHART}}'
+
+  e2e:install-openshift:
+    desc: Build and install this checkout for OpenShift e2e tests.
+    aliases:
+      - e2e-install-openshift
+    cmds:
+      - task: image:build
+      - helm dependency build "$CHART" --skip-refresh
+      - task: e2e:load-image-openshift
+      - |
+        kubectl label clusterrole admin projectcapsule.dev/aggregate-to-controller=true --overwrite
+        helm upgrade \
+            --dependency-update \
+          --debug \
+          --install \
+          --namespace capsule-system \
+          --create-namespace \
+          --set 'replicaCount=2'\
+          --set 'manager.controllers.replications.replicaCount=2' \
+          --set 'manager.controllers.replications.resources=null' \
+          --set 'manager.controllers.replications.options.workers=4' \
+          --set 'manager.controllers.replications.options.clientConnectionQPS=2000' \
+          --set 'manager.controllers.replications.options.clientConnectionBurst=1000' \
+          --set 'manager.image.pullPolicy=Never' \
+          --set 'manager.resources=null'\
+          --set-string "manager.image.registry=${CAPSULE_IMG%%/*}" \
+        --set-string "manager.image.repository=${CAPSULE_IMG#*/}" \
+        --set-string "manager.image.tag=${VERSION}" \
+          --set 'manager.livenessProbe.failureThreshold=10' \
+          --set 'manager.options.workers=4' \
+          --set 'manager.options.clientConnectionQPS=2000' \
+          --set 'manager.options.clientConnectionBurst=1000' \
+          --set 'manager.options.leaderElection.leaseDuration=60s' \
+          --set 'manager.options.leaderElection.renewDeadline=40s' \
+          --set 'manager.rbac.minimal=true' \
+          --set rbac.resources.create=true \
+          --set-string 'rbac.resources.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set rbac.resourcepoolclaims.create=true \
+          --set-string 'rbac.resourcepoolclaims.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set rbac.customquotas.create=true \
+          --set-string 'rbac.customquotas.labels.rbac\.authorization\.k8s\.io/aggregate-to-admin=true' \
+          --set 'webhooks.hooks.nodes.enabled=true' \
+          --set "webhooks.exclusive=true"\
+          --set "manager.options.logLevel=debug"\
+          --set 'global.openshift.enabled=true' \
+          --set 'webhooks.hooks.calculations.enabled=true' \
+          --set-string 'webhooks.hooks.calculations.rules[0].apiGroups[0]=' \
+          --set 'webhooks.hooks.calculations.rules[0].apiVersions[0]=v1' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[0]=CREATE' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[1]=UPDATE' \
+          --set 'webhooks.hooks.calculations.rules[0].operations[2]=DELETE' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[0]=pods' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[1]=pods/status' \
+          --set 'webhooks.hooks.calculations.rules[0].resources[2]=persistentvolumeclaims' \
+          --set 'webhooks.hooks.calculations.rules[0].scope=Namespaced' \
+          --set 'webhooks.hooks.calculations.namespaceSelector.matchLabels.env=e2e' \
+          capsule \
+          "$CHART"
+        kubectl rollout status deployment/capsule-controller-manager -n capsule-system --timeout=300s
+        kubectl rollout status deployment/capsule-replications-controller-manager -n capsule-system --timeout=300s
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      CHART: '{{.CHART}}'
+
+  trace:image:
+    desc: Build the tracing image.
+    aliases:
+      - docker-build-capsule-trace
+    cmds:
+      - task: image:build
+      - |
+        docker build \
+          --no-cache \
+          --build-arg TARGET_IMAGE=${CAPSULE_IMG}:${VERSION} \
+          -t ${CAPSULE_IMG}:tracing \
+          -f Dockerfile.tracing .
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+
+  trace:unit:
+    desc: Analyze the controller with an externally installed Harpoon.
+    aliases:
+      - trace-unit
+    cmds:
+      - command -v harpoon >/dev/null || { echo "Install Harpoon v0.10.2 on the Linux tracing host" >&2; exit 1; }
+      - |
+        harpoon analyze -e .git/ -e assets/ -e charts/ -e config/ -e docs/ -e e2e/ -e hack/ --directory /tmp/artifacts/ --save
+        harpoon hunt -D /tmp/results -F harpoon-report.yml --include-cmd-stdout --save
+
+  trace:seccomp:
+    desc: Build a seccomp profile with Harpoon.
+    aliases:
+      - seccomp
+    cmds:
+      - command -v harpoon >/dev/null || { echo "Install Harpoon v0.10.2 on the Linux tracing host" >&2; exit 1; }
+      - harpoon build --add-syscall-sets=dynamic,docker -D /tmp/results --name capsule-seccomp.json --save
+
+  trace:install:
+    desc: Install tracing configuration.
+    aliases:
+      - trace-install
+    cmds:
+      - |
+        helm upgrade \
+            --dependency-update \
+          --debug \
+          --install \
+          --namespace capsule-system \
+          --create-namespace \
+          --set 'manager.resources=null'\
+          --set 'manager.livenessProbe.failureThreshold=10' \
+          --set 'manager.readinessProbe.failureThreshold=10' \
+          --set-string "manager.image.registry=${CAPSULE_IMG%%/*}" \
+          --set-string "manager.image.repository=${CAPSULE_IMG#*/}" \
+          --values charts/capsule/ci/tracing.yaml \
+          capsule \
+          "$CHART"
+    env:
+      CHART: '{{.CHART}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+
+  dev:cluster:
+    desc: Create the development cluster and install dependencies.
+    aliases:
+      - dev-cluster
+    cmds:
+      - task: dev:build
+      - task: dev:dependencies
+
+  dev:dependencies:
+    desc: Install development APIs and dependencies.
+    aliases:
+      - dev-install-deps
+    cmds:
+      - task "$FLUX_SETUP_TARGET"
+      - task: dev:cert-manager
+      - task: dev:gateway-api
+      - task: dev:snapshot-crds
+      - task: dev:prometheus-crds
+      - task: dev:wait
+    env:
+      FLUX_SETUP_TARGET: '{{.FLUX_SETUP_TARGET}}'
+
+  dev:dependencies-openshift:
+    desc: Install OpenShift-compatible dependencies.
+    aliases:
+      - dev-install-deps-openshift
+    cmds:
+      - FLUX_SETUP_TARGET=dev-setup-fluxcd-openshift task dev:dependencies
+    env:
+      CHART: '{{.CHART}}'
+
+  dev:playground:
+    desc: Build and install Capsule in the playground.
+    aliases:
+      - dev-setup-capsule
+    cmds:
+      - make -C playground dev-capsule
+
+  dev:select-ip:
+    desc: Select the laptop address and save it in .env.
+    aliases:
+      - select-laptop-host-ip
+    cmds:
+      - |
+        ip=$(ifconfig | awk '/inet / && $2 != "127.0.0.1" {print $2}' | gum choose --header "Select the laptop IP" --selected="$LAPTOP_HOST_IP")
+        [[ -n "$ip" ]] || { echo 'No IP selected' >&2; exit 1; }
+        touch .env
+        scratch=$(mktemp)
+        trap 'rm -f "$scratch"' EXIT
+        grep -v '^LAPTOP_HOST_IP=' .env > "$scratch" || true
+        printf 'LAPTOP_HOST_IP=%s
+        ' "$ip" >> "$scratch"
+        cat "$scratch" > .env
+    env:
+      LAPTOP_HOST_IP: '{{.LAPTOP_HOST_IP}}'
+
+  e2e:check-runner:
+    desc: Compile the locked Ginkgo suite before creating a cluster.
+    cmds:
+      - go tool ginkgo version
+      - go test -mod=readonly -tags=e2e -run '^$' ./e2e
+
+  e2e:build:
+    desc: Create and install a Kubernetes e2e environment.
+    aliases:
+      - e2e-build
+    cmds:
+      - task: dev:build
+      - task: e2e:install
+
+  e2e:
+    desc: Run Kubernetes e2e tests in an isolated cluster.
+    cmds:
+      - task: e2e:check-runner
+      - |
+        clusters=$(kind get clusters)
+        if grep -Fxq "$CLUSTER_NAME" <<< "$clusters"; then
+          echo "Cluster $CLUSTER_NAME already exists" >&2
+          exit 1
+        fi
+        scratch=$(mktemp -d)
+        export KUBECONFIG="$scratch/kubeconfig"
+        cleanup() {
+          result=$?
+          if [[ "$result" -ne 0 ]]; then task e2e:logs || true; fi
+          task e2e:destroy || result=$?
+          rm -rf "$scratch"
+          exit "$result"
+        }
+        trap cleanup EXIT
+        task e2e:build
+        task e2e:exec -- {{.CLI_ARGS}}
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      KO_PLATFORM: '{{.KO_PLATFORM}}'
+      KO_TAGS: '{{.KO_TAGS}}'
+      CLUSTER_NAME: '{{.CLUSTER_NAME}}'
+      KUBERNETES_SUPPORTED_VERSION: '{{.KUBERNETES_SUPPORTED_VERSION}}'
+      CHART: '{{.CHART}}'
+      FILTER: '{{.FILTER}}'
+      E2E_PHASE: '{{.E2E_PHASE}}'
+      E2E_PROCS: '{{.E2E_PROCS}}'
+      E2E_ARGS: '{{.E2E_ARGS}}'
+
+  e2e:build-openshift:
+    desc: Install MicroShift and this checkout on a dedicated Linux runner.
+    aliases:
+      - e2e-build-openshift
+    cmds:
+      - |
+        sudo env PATH="$PATH" ./hack/microshift/install.sh "$MICROSHIFT_TAG" "$MICROSHIFT_INSTALLER_TAG"
+        mkdir -p "$(dirname "$MICROSHIFT_CLIENT_KUBECONFIG")"
+        export KUBECONFIG="$MICROSHIFT_CLIENT_KUBECONFIG"
+        install -m 600 /dev/null "$KUBECONFIG"
+        sudo cat "$MICROSHIFT_KUBECONFIG" > "$KUBECONFIG"
+        task dev:dependencies-openshift
+        task dev:openshift
+        task e2e:install-openshift
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      KO_PLATFORM: '{{.KO_PLATFORM}}'
+      KO_TAGS: '{{.KO_TAGS}}'
+      CHART: '{{.CHART}}'
+      MICROSHIFT_CLIENT_KUBECONFIG: '{{.MICROSHIFT_CLIENT_KUBECONFIG}}'
+      MICROSHIFT_TAG: '{{.MICROSHIFT_TAG}}'
+      MICROSHIFT_INSTALLER_TAG: '{{.MICROSHIFT_INSTALLER_TAG}}'
+      MICROSHIFT_KUBECONFIG: '{{.MICROSHIFT_KUBECONFIG}}'
+
+  e2e:openshift:
+    desc: Run OpenShift e2e tests on the dedicated MicroShift runner.
+    aliases:
+      - e2e-openshift
+    cmds:
+      - task: e2e:check-runner
+      - task: e2e:build-openshift
+      - KUBECONFIG="$MICROSHIFT_CLIENT_KUBECONFIG" E2E_OPENSHIFT=true FILTER="$FILTER && !skip-on-openshift" task e2e:exec -- {{.CLI_ARGS}}
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      KO_PLATFORM: '{{.KO_PLATFORM}}'
+      KO_TAGS: '{{.KO_TAGS}}'
+      MICROSHIFT_VERSION: '{{.MICROSHIFT_VERSION}}'
+      MICROSHIFT_TAG: '{{.MICROSHIFT_TAG}}'
+      MICROSHIFT_INSTALLER_TAG: '{{.MICROSHIFT_INSTALLER_TAG}}'
+      MICROSHIFT_KUBECONFIG: '{{.MICROSHIFT_KUBECONFIG}}'
+      CHART: '{{.CHART}}'
+      MICROSHIFT_CLIENT_KUBECONFIG: '{{.MICROSHIFT_CLIENT_KUBECONFIG}}'
+      FILTER: '{{.FILTER}}'
+      E2E_PHASE: '{{.E2E_PHASE}}'
+      E2E_PROCS: '{{.E2E_PROCS}}'
+      E2E_ARGS: '{{.E2E_ARGS}}'
+
+  e2e:exec:
+    desc: Run selected e2e phases against the current test cluster.
+    aliases:
+      - e2e-exec
+    cmds:
+      - |
+        case "$E2E_PHASE" in
+          all) task e2e:exec-parallel -- {{.CLI_ARGS}}; task e2e:exec-config -- {{.CLI_ARGS}} ;;
+          parallel) task e2e:exec-parallel -- {{.CLI_ARGS}} ;;
+          config) task e2e:exec-config -- {{.CLI_ARGS}} ;;
+          *) echo "E2E_PHASE must be all, parallel or config (got '$E2E_PHASE')" >&2; exit 2 ;;
+        esac
+    env:
+      FILTER: '{{.FILTER}}'
+      E2E_PHASE: '{{.E2E_PHASE}}'
+      E2E_PROCS: '{{.E2E_PROCS}}'
+      E2E_ARGS: '{{.E2E_ARGS}}'
+
+  e2e:exec-parallel:
+    desc: Run independent e2e specs in parallel.
+    aliases:
+      - e2e-exec-parallel
+    cmds:
+      - mkdir -p dist/e2e
+      - go tool ginkgo --json-report="{{.ROOT_DIR}}/dist/e2e/parallel.json" -v {{if .E2E_PROCS}}--procs={{.E2E_PROCS}}{{else}}-p{{end}} -tags e2e --label-filter="!config $FILTER" {{.E2E_ARGS}} {{.CLI_ARGS}} ./e2e
+    env:
+      FILTER: '{{.FILTER}}'
+
+  e2e:exec-config:
+    desc: Run configuration e2e specs serially.
+    aliases:
+      - e2e-exec-config
+    cmds:
+      - mkdir -p dist/e2e
+      - go tool ginkgo --json-report="{{.ROOT_DIR}}/dist/e2e/config.json" -v -tags e2e --label-filter="config $FILTER" {{.E2E_ARGS}} {{.CLI_ARGS}} ./e2e
+    env:
+      FILTER: '{{.FILTER}}'
+
+  e2e:destroy:
+    desc: Delete the named e2e cluster.
+    aliases:
+      - e2e-destroy
+    cmds:
+      - task: dev:destroy
+
+  e2e:logs:
+    desc: Collect cluster diagnostics before cleanup.
+    cmds:
+      - mkdir -p dist/e2e
+      - kind export logs --name "$CLUSTER_NAME" dist/e2e/kind
+      - kubectl get pods -A -o wide > dist/e2e/pods.log
+      - kubectl get events -A --sort-by=.lastTimestamp > dist/e2e/events.log
+    env:
+      CLUSTER_NAME: '{{.CLUSTER_NAME}}'
+
+  helm:test:
+    desc: Test chart installation in an isolated cluster.
+    aliases:
+      - helm-test
+    cmds:
+      - CLUSTER_NAME=capsule-charts task helm:test-run
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      KO_PLATFORM: '{{.KO_PLATFORM}}'
+      KO_TAGS: '{{.KO_TAGS}}'
+      KUBERNETES_SUPPORTED_VERSION: '{{.KUBERNETES_SUPPORTED_VERSION}}'
+      CHART: '{{.CHART}}'
+
+  helm:test-run:
+    desc: Create the chart-test cluster and always clean it up.
+    cmds:
+      - |
+        clusters=$(kind get clusters)
+        if grep -Fxq "$CLUSTER_NAME" <<< "$clusters"; then echo "Cluster $CLUSTER_NAME already exists" >&2; exit 1; fi
+        scratch=$(mktemp -d)
+        export KUBECONFIG="$scratch/kubeconfig"
+        cleanup() {
+          result=$?
+          if [[ "$result" -ne 0 ]]; then task e2e:logs || true; fi
+          task dev:destroy || result=$?
+          rm -rf "$scratch"
+          exit "$result"
+        }
+        trap cleanup EXIT
+        task dev:build
+        task helm:test-exec
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      KO_PLATFORM: '{{.KO_PLATFORM}}'
+      KO_TAGS: '{{.KO_TAGS}}'
+      CLUSTER_NAME: '{{.CLUSTER_NAME}}'
+      KUBERNETES_SUPPORTED_VERSION: '{{.KUBERNETES_SUPPORTED_VERSION}}'
+      CHART: '{{.CHART}}'
+
+  helm:test-exec:
+    desc: Run chart-testing against the prepared cluster.
+    aliases:
+      - helm-test-exec
+    cmds:
+      - task: image:build
+      - task: e2e:load-image
+      - kubectl create namespace capsule-system --dry-run=client -o yaml | kubectl apply -f -
+      - task: dev:dependencies
+      - task: dev:grafana-crds
+      - ct install --config .github/configs/ct.yaml --namespace=capsule-system --all --debug --helm-extra-set-args "--set manager.image.pullPolicy=Never --set manager.image.tag=$VERSION --set manager.image.registry=${CAPSULE_IMG%%/*} --set manager.image.repository=${CAPSULE_IMG#*/}"
+    env:
+      VERSION: '{{.VERSION}}'
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+
+  enterprise:chart:
+    desc: Package the enterprise chart without Capsule Proxy.
+    aliases:
+      - enterprise-chart
+    cmds:
+      - |
+        # Remove the proxy before resolving dependencies; keep the community chart intact.
+        set -eu; \
+        mkdir -p builds
+        chart_dir=$(mktemp -d); \
+        trap 'rm -rf "$chart_dir"' EXIT; \
+        cp -R ./charts/capsule "$chart_dir/capsule"; \
+        yq -i '.dependencies |= map(select(.name != "capsule-proxy"))' "$chart_dir/capsule/Chart.yaml"; \
+        rm -rf "$chart_dir/capsule/charts" "$chart_dir/capsule/Chart.lock"; \
+        helm dependency update "$chart_dir/capsule" --skip-refresh; \
+        helm package "$chart_dir/capsule" --app-version=${ENTERPRISE_VERSION} --version=${ENTERPRISE_VERSION} --destination ./builds/
+    env:
+      ENTERPRISE_VERSION: '{{.ENTERPRISE_VERSION}}'
+
+  enterprise:release:
+    desc: Publish the enterprise image and chart; DRY_RUN=true previews commands.
+    aliases:
+      - enterprise-release
+    env:
+      ENTERPRISE_VERSION: '{{.ENTERPRISE_VERSION}}'
+      ENTERPRISE_REGISTRY: '{{.ENTERPRISE_REGISTRY}}'
+      DRY_RUN: '{{.DRY_RUN}}'
+      CHANNEL: '{{.CHANNEL | default "enterprise"}}'
+    cmds:
+      - |
+        [[ -n "$ENTERPRISE_VERSION" ]] || { echo 'Set ENTERPRISE_VERSION' >&2; exit 1; }
+        case "$CHANNEL" in enterprise) chart_path=charts ;; prereleases) chart_path=charts/prereleases ;; *) echo 'Invalid CHANNEL' >&2; exit 1 ;; esac
+        case "$DRY_RUN" in true|false) ;; *) echo 'DRY_RUN must be true or false' >&2; exit 1 ;; esac
+        version=${ENTERPRISE_VERSION#v}
+        run() { if [[ "$DRY_RUN" == true ]]; then printf '%s ' "$@"; printf '\n'; else "$@"; fi; }
+        run env CAPSULE_IMG="$ENTERPRISE_REGISTRY/$CHANNEL/capsule" VERSION="v$version" task image:push
+        run env ENTERPRISE_VERSION="$version" task enterprise:chart
+        run helm push "builds/capsule-$version.tgz" "oci://$ENTERPRISE_REGISTRY/$chart_path/"
+        task enterprise:instructions
+
+  enterprise:prerelease:
+    desc: Publish the enterprise prerelease image and chart.
+    aliases:
+      - enterprise-prerelease
+    cmds:
+      - CHANNEL=prereleases task enterprise:release
+    env:
+      ENTERPRISE_VERSION: '{{.ENTERPRISE_VERSION}}'
+      ENTERPRISE_REGISTRY: '{{.ENTERPRISE_REGISTRY}}'
+      DRY_RUN: '{{.DRY_RUN}}'
+
+  enterprise:instructions:
+    desc: Print enterprise installation instructions.
+    aliases:
+      - deploy-enterprise
+    env:
+      ENTERPRISE_VERSION: '{{.ENTERPRISE_VERSION}}'
+      ENTERPRISE_REGISTRY: '{{.ENTERPRISE_REGISTRY}}'
+      CHANNEL: '{{.CHANNEL | default "enterprise"}}'
+    cmds:
+      - |
+        [[ -n "$ENTERPRISE_VERSION" ]] || { echo 'Set ENTERPRISE_VERSION' >&2; exit 1; }
+        chart_path=charts
+        if [[ "$CHANNEL" == prereleases ]]; then chart_path=charts/prereleases; fi
+        printf 'Install Capsule %s from oci://%s/%s/capsule\n' "$ENTERPRISE_VERSION" "$ENTERPRISE_REGISTRY" "$chart_path"
+        printf '%s\n' 'Create the capsule-enterprise registry pull secret using the supplied credentials first.'
+        printf 'helm upgrade --install capsule oci://%s/%s/capsule --namespace capsule-system --create-namespace --version %s --set-string manager.image.registry=%s --set-string manager.image.repository=%s/capsule --set-string manager.image.tag=v%s --set serviceAccount.imagePullSecrets[0]=capsule-enterprise\n' "$ENTERPRISE_REGISTRY" "$chart_path" "${ENTERPRISE_VERSION#v}" "$ENTERPRISE_REGISTRY" "$CHANNEL" "${ENTERPRISE_VERSION#v}"
+
+  enterprise:prerelease-instructions:
+    desc: Print enterprise prerelease installation instructions.
+    aliases:
+      - deploy-enterprise-prerelease
+    cmds:
+      - CHANNEL=prereleases task enterprise:instructions
+    env:
+      ENTERPRISE_VERSION: '{{.ENTERPRISE_VERSION}}'
+      ENTERPRISE_REGISTRY: '{{.ENTERPRISE_REGISTRY}}'
+
+  trace:e2e:
+    desc: Run tracing e2e tests in their own Kind cluster.
+    aliases:
+      - trace-e2e
+    env:
+      CAPSULE_IMG: '{{.CAPSULE_IMG}}'
+      KO_PLATFORM: '{{.KO_PLATFORM}}'
+      VERSION: '{{.VERSION}}'
+      CHART: '{{.CHART}}'
+      KUBERNETES_SUPPORTED_VERSION: '{{.KUBERNETES_SUPPORTED_VERSION}}'
+      FILTER: '{{.FILTER}}'
+      E2E_PHASE: '{{.E2E_PHASE}}'
+      E2E_PROCS: '{{.E2E_PROCS}}'
+      E2E_ARGS: '{{.E2E_ARGS}}'
+    cmds:
+      - task: trace:image
+      - |
+        export CLUSTER_NAME=capsule-tracing
+        clusters=$(kind get clusters)
+        if grep -Fxq "$CLUSTER_NAME" <<< "$clusters"; then echo "Cluster $CLUSTER_NAME already exists" >&2; exit 1; fi
+        scratch=$(mktemp -d)
+        export KUBECONFIG="$scratch/kubeconfig"
+        cleanup() {
+          result=$?
+          if [[ "$result" -ne 0 ]]; then task e2e:logs || true; fi
+          task dev:destroy || result=$?
+          rm -rf "$scratch"
+          exit "$result"
+        }
+        trap cleanup EXIT
+        task dev:build
+        VERSION=tracing task e2e:load-image
+        task dev:dependencies
+        task trace:install
+        task e2e:exec -- {{.CLI_ARGS}}
+
+  check:
+    desc: Run repository checks; cluster tests run separately.
+    cmds:
+      - task: lint:config
+      - task: lint:files
+      - task: lint:yaml
+      - task: lint:actions
+      - task: lint:zizmor
+      - task: test
+      - task: lint
+      - task: verify-generated

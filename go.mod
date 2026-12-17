@@ -2,6 +2,11 @@ module github.com/projectcapsule/capsule
 
 go 1.27.1
 
+tool (
+	github.com/onsi/ginkgo/v2/ginkgo
+	go.uber.org/mock/mockgen
+)
+
 require (
 	filippo.io/age v1.3.2
 	github.com/BurntSushi/toml v1.6.0
