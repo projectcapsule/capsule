@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,6 +26,67 @@ import (
 )
 
 var _ = Describe("Replication target identity", Label("replications", "protection-identity"), func() {
+	It("allows clearing custom resource labels without bypassing replication protection", Label("null-labels"), func() {
+		ctx := context.Background()
+		name := "e2e-null-labels-" + rand.String(6)
+		owner := rbac.UserSpec{Name: name + "-owner", Kind: rbac.UserOwner}
+		tenant := &capsulev1beta2.Tenant{
+			Name: name, Labels: map[string]string{"env": "e2e"},
+			Spec: capsulev1beta2.TenantSpec{Owners: rbac.OwnerListSpec{{UserSpec: owner}}},
+		}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		DeferCleanup(func() { DeleteInBackground(tenant) })
+		TenantReady(tenant, metav1.ConditionTrue, defaultTimeoutInterval)
+		ns := NewNamespace(name, map[string]string{meta.TenantLabel: name})
+		NamespaceCreation(ns, owner, defaultTimeoutInterval).Should(Succeed())
+		DeferCleanup(func() { DeleteNamespaceInBackground(ctx, name) })
+		TenantNamespaceReady(tenant, ns, 1)
+
+		By("clearing labels through server-side apply on an unstructured custom resource")
+		gateway := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1",
+			"kind":       "GatewayClass",
+			"metadata":   map[string]any{"name": name, "labels": map[string]any{"env": "e2e"}},
+			"spec":       map[string]any{"controllerName": "e2e.projectcapsule.dev/null-labels"},
+		}}
+		const fieldOwner = "e2e-null-labels"
+		Expect(k8sClient.Patch(ctx, gateway, client.Apply, client.FieldOwner(fieldOwner))).To(Succeed())
+		DeferCleanup(func() { DeleteInBackground(gateway) })
+		Eventually(func() error {
+			current := &unstructured.Unstructured{}
+			current.SetGroupVersionKind(gateway.GroupVersionKind())
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(gateway), current); err != nil {
+				return err
+			}
+			current.SetManagedFields(nil)
+			delete(current.Object, "status")
+			// The API server can represent an empty applied label map as null
+			// in the admission request for an unstructured custom resource.
+			if err := unstructured.SetNestedMap(current.Object, map[string]any{}, "metadata", "labels"); err != nil {
+				return err
+			}
+			return k8sClient.Patch(ctx, current, client.Apply, client.FieldOwner(fieldOwner))
+		}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gateway), gateway)).To(Succeed())
+		Expect(gateway.GetLabels()).To(BeEmpty())
+		Expect(gateway.Object["spec"]).To(HaveKeyWithValue("controllerName", "e2e.projectcapsule.dev/null-labels"))
+
+		By("allowing ordinary owner writes while still protecting a marked object")
+		actor := impersonationClient(owner.Name, withDefaultGroups(nil))
+		ordinary := &corev1.ConfigMap{Name: "ordinary", Namespace: name}
+		Expect(actor.Create(ctx, ordinary)).To(Succeed())
+		protected := &corev1.ConfigMap{
+			Name: "protected", Namespace: name,
+			Labels: map[string]string{meta.ReplicationProtectionLabel: meta.ValueTrue},
+		}
+		controller := impersonationClient(ControllerServiceAccountFull, serviceAccountGroups(ControllerNamespace))
+		Expect(controller.Create(ctx, protected)).To(Succeed())
+		DeferCleanup(func() { Expect(controller.Delete(ctx, protected)).To(Succeed()) })
+		Expect(actor.Patch(ctx, protected, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":null}}`)))).To(MatchError(ContainSubstring("protected by a capsule replication")))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(protected), protected)).To(Succeed())
+		Expect(protected.Labels).To(HaveKeyWithValue(meta.ReplicationProtectionLabel, meta.ValueTrue))
+	})
+
 	DescribeTable("reserves markers and rejects a stale manager of a replacement target", func(global bool) {
 		ctx := context.Background()
 		prefix := "e2e-replica-identity-" + rand.String(6)
