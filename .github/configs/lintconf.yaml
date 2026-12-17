@@ -1,5 +1,10 @@
 ---
 ignore:
+  - .devbox/
+  - .task/
+  - bin/
+  - dist/
+  - builds/
   - config/
   - charts/*/templates/
   - charts/**/templates/

@@ -1,5 +1,6 @@
 name: Linting
-permissions: {}
+permissions:
+  contents: read
 on:
   push:
     branches:
@@ -19,31 +20,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: 'go.mod'
-      - name: Generate manifests
-        run: |
-          make generate
-          make manifests
-          if [[ $(git diff --stat) != '' ]]; then
-            echo -e '\033[0;31mManifests outdated! (Run make manifests locally and commit)\033[0m ❌'
-            git diff --color
-            exit 1
-          else
-            echo -e '\033[0;32mDocumentation up to date\033[0m ✔'
-          fi
-  yamllint:
-    name: yamllint
+      - uses: ./.github/actions/setup
+      - name: Verify generated code and manifests
+        run: devbox run -- task verify-generated
+  files:
+    name: File and workflow checks
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install yamllint
-        run: pip install yamllint
-      - name: Lint YAML files
-        run: yamllint -c=.github/configs/lintconf.yaml .
+      - uses: ./.github/actions/setup
+      - run: devbox run -- task lint:files lint:yaml lint:actions lint:config
   golangci:
     name: lint
     runs-on: ubuntu-26.04
@@ -51,8 +39,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: 'go.mod'
+      - uses: ./.github/actions/setup
       - name: Run golangci-lint
-        run: make golint
+        run: devbox run -- task lint
