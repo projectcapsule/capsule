@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/projectcapsule/capsule/internal/controllers/utils"
@@ -51,7 +52,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, ctrlConfig utils.Control
 	enqueueFn := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{
 			{
-				Namespace: configuration.ControllerNamespace(),
+				Namespace: r.Namespace,
 				Name:      r.Configuration.TLSSecretName(),
 			},
 		}
@@ -61,9 +62,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, ctrlConfig utils.Control
 		For(
 			&corev1.Secret{},
 			builder.WithPredicates(
-				predicates.NamesMatchingPredicate{
-					Names: []string{r.Configuration.TLSSecretName()},
-				},
+				tlsSecretPredicate(client.ObjectKey{Namespace: r.Namespace, Name: r.Configuration.TLSSecretName()}),
 			),
 		).
 		Named("capsule/tls").
@@ -99,18 +98,29 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, ctrlConfig utils.Control
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
-	log := r.Log.WithValues(
-		"Request.Namespace", request.Namespace,
-		"Request.Name", request.Name,
-	)
-
 	if request.Namespace == "" {
 		request.Namespace = r.Namespace
 	}
 
-	if request.Name == "" {
-		request.Name = r.Configuration.TLSSecretName()
+	// Secret events and queued requests must never select tenant-controlled TLS
+	// material for cluster-wide webhook and conversion trust.
+	if request.Namespace != r.Namespace {
+		return ctrl.Result{}, nil
 	}
+
+	secretName := r.Configuration.TLSSecretName()
+	if request.Name == "" {
+		request.Name = secretName
+	}
+
+	if request.Name != secretName {
+		return ctrl.Result{}, nil
+	}
+
+	log := r.Log.WithValues(
+		"Request.Namespace", request.Namespace,
+		"Request.Name", request.Name,
+	)
 
 	log.V(4).Info("TLS reconciliation started")
 
@@ -126,7 +136,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		certSecret.Data = map[string][]byte{}
 	}
 
-	if err := r.ReconcileCertificates(ctx, log, certSecret); err != nil {
+	if err := r.reconcileCertificates(ctx, log, certSecret); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -151,6 +161,21 @@ func (r *Reconciler) ReconcileCertificates(
 	log logr.Logger,
 	certSecret *corev1.Secret,
 ) error {
+	// Also protect startup reconciliation, which bypasses the watch and Reconcile.
+	if certSecret.Namespace != "" && certSecret.Namespace != r.Namespace {
+		return fmt.Errorf("unmanaged TLS Secret %s", client.ObjectKeyFromObject(certSecret))
+	}
+
+	if certSecret.Name != "" && certSecret.Name != r.Configuration.TLSSecretName() {
+		return fmt.Errorf("unmanaged TLS Secret %s", client.ObjectKeyFromObject(certSecret))
+	}
+
+	return r.reconcileCertificates(ctx, log, certSecret)
+}
+
+// reconcileCertificates is called only after the entry point has checked the
+// Secret's scope, avoiding repeated configuration reads during reconciliation.
+func (r *Reconciler) reconcileCertificates(ctx context.Context, log logr.Logger, certSecret *corev1.Secret) error {
 	sans, err := r.desiredWebhookSANs(ctx)
 	if err != nil {
 		return err
@@ -192,6 +217,12 @@ func (r *Reconciler) ReconcileCertificates(
 	}
 
 	return patchGroup.Wait()
+}
+
+func tlsSecretPredicate(key client.ObjectKey) predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(object client.Object) bool {
+		return object != nil && client.ObjectKeyFromObject(object) == key
+	})
 }
 
 // reconcileTLSSecret calculates certificate material from the latest persisted

@@ -58,3 +58,28 @@ func BenchmarkControllerTLS(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkControllerTLSUnmanagedSecret(b *testing.B) {
+	for _, count := range []int{1, 1000} {
+		b.Run(fmt.Sprintf("foreign-namespace/secrets=%d", count), func(b *testing.B) {
+			objects := make([]client.Object, 0, count)
+			for i := range count {
+				objects = append(objects, &corev1.Secret{Namespace: fmt.Sprintf("tenant-%d", i), Name: testSecretName})
+			}
+			r, base := newTestTLSReconciler(b, objects...)
+			calls := &mockclient.CallCounter{}
+			c := interceptor.NewClient(base.(client.WithWatch), calls.Interceptors())
+			r.Client = c
+			r.Configuration = configuration.NewCapsuleConfiguration(b.Context(), c, c, nil, "capsule")
+			request := reconcile.Request{Namespace: "tenant-0", Name: testSecretName}
+			b.ReportAllocs()
+			for b.Loop() {
+				result, err := r.Reconcile(b.Context(), request)
+				if err != nil || result != (reconcile.Result{}) {
+					b.Fatalf("unmanaged request = (%+v, %v)", result, err)
+				}
+			}
+			calls.Report(b)
+		})
+	}
+}
