@@ -16,6 +16,10 @@ type AgeKeyPair struct {
 }
 
 func generateAgeKey() any {
+	// generateAgeKey intentionally keeps producing classic X25519 keys for
+	// compatibility with existing templates and age clients; post-quantum
+	// hybrid keys are available through generateAgePQKey.
+	//nolint:staticcheck // SA1019: X25519 is the documented contract of generateAgeKey.
 	identity, err := age.GenerateX25519Identity()
 	if err != nil {
 		return map[string]any{
