@@ -56,7 +56,7 @@
 {{- $_ := set $values "fullnameOverride" (printf "%s-replications" $fullname) }}
 {{/* Retain the existing trusted identity, including custom ServiceAccount names. */}}
 {{- $_ := set $values.serviceAccount "name" (include "capsule.serviceAccountName" .) }}
-{{- $context := dict "Values" $values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files "replications" true }}
+{{- $context := dict "Values" $values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files "replications" true "legacyApplicationName" $coreName }}
 {{/* Explicit inherited selectors must still identify the replication Service. */}}
 {{- $selector := include "capsule.selectorLabels" $context | fromYaml }}
 {{- $monitoring := $values.monitoring | default dict }}

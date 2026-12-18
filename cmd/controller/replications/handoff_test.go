@@ -6,6 +6,7 @@ package replications
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,7 +44,13 @@ func TestLegacyHandoffFindsEveryOldReplica(t *testing.T) {
 		{"failed-pod", &corev1.Pod{Spec: legacySpec(), Status: corev1.PodStatus{Phase: corev1.PodFailed}}, ""},
 		{"completed-pod", &corev1.Pod{Spec: legacySpec(), Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}, ""},
 		{"another-namespace", &corev1.Pod{Namespace: "other", Spec: legacySpec()}, ""},
-		{"another-release", &corev1.Pod{Labels: map[string]string{"app.kubernetes.io/instance": "other"}, Spec: legacySpec()}, ""},
+		{"another-release", &corev1.Pod{Labels: map[string]string{"app.kubernetes.io/instance": "other", "app.kubernetes.io/name": "capsule"}, Spec: legacySpec()}, ""},
+		{"addon-deployment", &appsv1.Deployment{Labels: map[string]string{"app.kubernetes.io/instance": "capsule", "app.kubernetes.io/name": "resource-permits"}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: legacySpec()}}}, ""},
+		{"addon-daemonset", &appsv1.DaemonSet{Labels: map[string]string{"app.kubernetes.io/instance": "capsule", "app.kubernetes.io/name": "resource-permits"}, Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: legacySpec()}}}, ""},
+		{"addon-replicaset", &appsv1.ReplicaSet{Labels: map[string]string{"app.kubernetes.io/instance": "capsule", "app.kubernetes.io/name": "resource-permits"}, Spec: appsv1.ReplicaSetSpec{Template: corev1.PodTemplateSpec{Spec: legacySpec()}}}, ""},
+		{"addon-pod", &corev1.Pod{Labels: map[string]string{"app.kubernetes.io/instance": "capsule", "app.kubernetes.io/name": "resource-permits"}, Spec: legacySpec()}, ""},
+		{"unidentified-pod", &corev1.Pod{Labels: map[string]string{"app.kubernetes.io/instance": "capsule"}, Spec: legacySpec()}, ""},
+		{"legacy-without-flags", &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: "private.example.com/custom/capsule:legacy"}}}}, "Pod/old"},
 		{"core-subcommand", &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Args: []string{"core", "--configuration-name=default"}}}}}, ""},
 		{"worker-subcommand", &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Args: []string{"replications"}}}}}, ""},
 		{"command-subcommand", &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Command: []string{"/manager", "core"}, Args: []string{"--configuration-name=default"}}}}}, ""},
@@ -56,7 +63,7 @@ func TestLegacyHandoffFindsEveryOldReplica(t *testing.T) {
 				test.obj.SetNamespace("capsule-system")
 			}
 			if test.obj.GetLabels() == nil {
-				test.obj.SetLabels(map[string]string{"app.kubernetes.io/instance": "capsule"})
+				test.obj.SetLabels(map[string]string{"app.kubernetes.io/instance": "capsule", "app.kubernetes.io/name": "capsule"})
 			}
 			reader := fake.NewClientBuilder().WithScheme(common.NewScheme()).WithObjects(test.obj).Build()
 			h := &legacyHandoff{reader: reader, namespace: "capsule-system", release: "capsule", completed: make(chan struct{})}
@@ -64,6 +71,38 @@ func TestLegacyHandoffFindsEveryOldReplica(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, test.want, blocked)
 		})
+	}
+}
+
+func TestLegacyHandoffApplicationScope(t *testing.T) {
+	for _, obj := range []client.Object{
+		&appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: legacySpec()}}},
+		&appsv1.DaemonSet{Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: legacySpec()}}},
+		&appsv1.ReplicaSet{Spec: appsv1.ReplicaSetSpec{Template: corev1.PodTemplateSpec{Spec: legacySpec()}}},
+		&corev1.Pod{Spec: legacySpec()},
+	} {
+		for _, test := range []struct {
+			name, application, release, workloadApplication, workloadRelease string
+			blocked                                                          bool
+		}{
+			{name: "custom-application", application: "custom-capsule", release: "capsule", workloadApplication: "custom-capsule", workloadRelease: "capsule", blocked: true},
+			{name: "other-application", application: "custom-capsule", release: "capsule", workloadApplication: "capsule", workloadRelease: "capsule"},
+			{name: "other-release", application: "custom-capsule", release: "capsule", workloadApplication: "custom-capsule", workloadRelease: "other"},
+			{name: "no-release-capsule", workloadApplication: "capsule", workloadRelease: "other", blocked: true},
+			{name: "no-release-addon", workloadApplication: "resource-permits", workloadRelease: "capsule"},
+		} {
+			t.Run(fmt.Sprintf("%T/%s", obj, test.name), func(t *testing.T) {
+				workload := obj.DeepCopyObject().(client.Object)
+				workload.SetName("old")
+				workload.SetNamespace("capsule-system")
+				workload.SetLabels(map[string]string{"app.kubernetes.io/name": test.workloadApplication, "app.kubernetes.io/instance": test.workloadRelease})
+				reader := fake.NewClientBuilder().WithScheme(common.NewScheme()).WithObjects(workload).Build()
+				h := &legacyHandoff{reader: reader, namespace: "capsule-system", application: test.application, release: test.release}
+				blocked, err := h.blockedBy(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, test.blocked, blocked != "")
+			})
+		}
 	}
 }
 
@@ -80,7 +119,7 @@ func TestLegacyHandoffGatesCacheAndReadiness(t *testing.T) {
 	for _, block := range []bool{true, false} {
 		t.Run(map[bool]string{true: "old-standby", false: "fresh-install"}[block], func(t *testing.T) {
 			reader := fake.NewClientBuilder().WithScheme(common.NewScheme()).Build()
-			old := &corev1.Pod{Name: "old", Namespace: "capsule-system", Spec: legacySpec()}
+			old := &corev1.Pod{Name: "old", Namespace: "capsule-system", Labels: map[string]string{"app.kubernetes.io/name": "capsule"}, Spec: legacySpec()}
 			if block {
 				require.NoError(t, reader.Create(t.Context(), old))
 			}
@@ -108,11 +147,22 @@ func TestLegacyHandoffGatesCacheAndReadiness(t *testing.T) {
 }
 
 func TestLegacyHandoffReadErrorsDoNotPermitWorkers(t *testing.T) {
-	want := errors.New("API unavailable")
-	reader := fake.NewClientBuilder().WithScheme(common.NewScheme()).Build()
-	h := &legacyHandoff{namespace: "capsule-system", completed: make(chan struct{}), reader: interceptor.NewClient(reader, interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error { return want }})}
-	require.ErrorIs(t, h.wait(t.Context()), want)
-	require.Error(t, h.ready(nil))
+	for index, name := range []string{"deployments", "daemonsets", "replicasets", "pods"} {
+		t.Run(name, func(t *testing.T) {
+			want := errors.New("API unavailable")
+			reader := fake.NewClientBuilder().WithScheme(common.NewScheme()).Build()
+			reads := 0
+			h := &legacyHandoff{namespace: "capsule-system", completed: make(chan struct{}), reader: interceptor.NewClient(reader, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				reads++
+				if reads == index+1 {
+					return want
+				}
+				return c.List(ctx, list, opts...)
+			}})}
+			require.ErrorIs(t, h.wait(t.Context()), want)
+			require.Error(t, h.ready(nil))
+		})
+	}
 }
 
 func TestLegacyHandoffReadinessDoesNotRepeatAPIReads(t *testing.T) {
@@ -122,7 +172,7 @@ func TestLegacyHandoffReadinessDoesNotRepeatAPIReads(t *testing.T) {
 		reads++
 		options := (&client.ListOptions{}).ApplyOptions(opts)
 		require.Equal(t, "capsule-system", options.Namespace)
-		require.Equal(t, "app.kubernetes.io/instance=capsule", options.LabelSelector.String())
+		require.Equal(t, "app.kubernetes.io/instance=capsule,app.kubernetes.io/name=capsule", options.LabelSelector.String())
 		return c.List(ctx, list, opts...)
 	}})}
 	require.NoError(t, h.wait(t.Context()))
@@ -141,5 +191,30 @@ func BenchmarkLegacyHandoffReadiness(b *testing.B) {
 		if err := h.ready(nil); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func BenchmarkLegacyHandoffScan(b *testing.B) {
+	for _, unrelated := range []int{0, 100, 1000} {
+		b.Run(fmt.Sprintf("unrelated-workloads=%d", unrelated), func(b *testing.B) {
+			objects := make([]client.Object, 0, unrelated)
+			for i := range unrelated {
+				objects = append(objects, &corev1.Pod{
+					Name: fmt.Sprintf("addon-%d", i), Namespace: "capsule-system",
+					Labels: map[string]string{"app.kubernetes.io/instance": "capsule", "app.kubernetes.io/name": "addon"},
+					Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Args: []string{"core"}}}},
+				})
+			}
+			reader := fake.NewClientBuilder().WithScheme(common.NewScheme()).WithObjects(objects...).Build()
+			h := &legacyHandoff{reader: reader, namespace: "capsule-system", release: "capsule"}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				blocked, err := h.blockedBy(b.Context())
+				if err != nil || blocked != "" {
+					b.Fatalf("unexpected blocker %q: %v", blocked, err)
+				}
+			}
+		})
 	}
 }

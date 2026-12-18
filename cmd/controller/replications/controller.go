@@ -37,7 +37,7 @@ func Run(ctx context.Context, options common.Options) error {
 	background, bootstrap := resources.ReplicationAPIConfigs(b.Config)
 	b.Config = background
 
-	handoff := &legacyHandoff{reader: b.DirectClient, namespace: b.Namespace, release: os.Getenv(releaseNameEnvironment), completed: make(chan struct{})}
+	handoff := &legacyHandoff{reader: b.DirectClient, namespace: b.Namespace, release: os.Getenv(releaseNameEnvironment), application: os.Getenv(applicationNameEnvironment), completed: make(chan struct{})}
 	managerOptions.NewCache = func(config *rest.Config, options runtimecache.Options) (runtimecache.Cache, error) {
 		c, err := runtimecache.New(config, options)
 		if err != nil {
