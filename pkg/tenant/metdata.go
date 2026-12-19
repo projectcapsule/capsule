@@ -4,6 +4,7 @@
 package tenant
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -17,16 +18,93 @@ import (
 	"github.com/projectcapsule/capsule/pkg/utils"
 )
 
+var tenantLabelKeys = []string{meta.TenantLabel, meta.NewTenantLabel}
+
+// TenantLabelValueFromLabels resolves the tenant name from both
+// capsule.clastix.io/tenant and projectcapsule.dev/tenant.
+// It returns an error if either key is explicitly set to "" or if both keys
+// are present with different values.
+func TenantLabelValueFromLabels(labels map[string]string) (string, error) {
+	legacyVal, legacyOK := labels[meta.TenantLabel]
+	newVal, newOK := labels[meta.NewTenantLabel]
+
+	if legacyOK && legacyVal == "" {
+		return "", fmt.Errorf("namespace tenant label %q must not be empty", meta.TenantLabel)
+	}
+
+	if newOK && newVal == "" {
+		return "", fmt.Errorf("namespace tenant label %q must not be empty", meta.NewTenantLabel)
+	}
+
+	switch {
+	case legacyOK && newOK:
+		if legacyVal != newVal {
+			return "", fmt.Errorf(
+				"conflicting namespace tenant labels: %q=%q and %q=%q",
+				meta.TenantLabel, legacyVal, meta.NewTenantLabel, newVal,
+			)
+		}
+
+		return legacyVal, nil
+	case legacyOK:
+		return legacyVal, nil
+	case newOK:
+		return newVal, nil
+	default:
+		return "", nil
+	}
+}
+
+// TenantLabelValue resolves the namespace tenant label from both
+// capsule.clastix.io/tenant and projectcapsule.dev/tenant.
+// It returns an error if either key is explicitly set to "" or if both keys
+// are present with different values.
+func TenantLabelValue(ns *corev1.Namespace) (string, error) {
+	if ns == nil {
+		return "", nil
+	}
+
+	return TenantLabelValueFromLabels(ns.GetLabels())
+}
+
+// TenantLabelsEqual reports whether both raw tenant label keys have identical
+// presence and values on a and b.
+func TenantLabelsEqual(a, b map[string]string) bool {
+	return !meta.LabelsChanged(tenantLabelKeys, a, b)
+}
+
+func hasAnyTenantLabel(labels map[string]string) bool {
+	if labels == nil {
+		return false
+	}
+
+	if _, ok := labels[meta.TenantLabel]; ok {
+		return true
+	}
+
+	_, ok := labels[meta.NewTenantLabel]
+
+	return ok
+}
+
+// TenanLabelValue returns the resolved namespace tenant label, or "" when
+// absent, empty, or conflicting. Prefer TenantLabelValue to handle errors
+// explicitly.
 func TenanLabelValue(ns *corev1.Namespace) string {
-	if ns.GetLabels() == nil {
+	val, err := TenantLabelValue(ns)
+	if err != nil {
 		return ""
 	}
 
-	return ns.GetLabels()[meta.TenantLabel]
+	return val
 }
 
 func HasTenantReference(ns *corev1.Namespace) bool {
-	if ns.Labels != nil && ns.Labels[meta.TenantLabel] != "" {
+	if ns == nil {
+		return false
+	}
+
+	if hasAnyTenantLabel(ns.Labels) {
 		return true
 	}
 
@@ -34,13 +112,18 @@ func HasTenantReference(ns *corev1.Namespace) bool {
 }
 
 // HasConsistentTenantReference reports whether Tenant ownership is either
-// completely absent or represented by one matching label and ownerReference.
+// completely absent or represented by matching tenant label(s) and one
+// matching ownerReference.
 func HasConsistentTenantReference(ns *corev1.Namespace) bool {
 	if ns == nil {
 		return true
 	}
 
-	label := TenanLabelValue(ns)
+	label, err := TenantLabelValue(ns)
+	if err != nil {
+		return false
+	}
+
 	refs := TenantOwnerReferences(ns)
 
 	if label == "" {
@@ -77,11 +160,11 @@ func TenantOwnerReferenceName(ns *corev1.Namespace) string {
 }
 
 func HasTenantOwnership(ns *corev1.Namespace) bool {
-	return TenanLabelValue(ns) != "" || TenantOwnerReferenceName(ns) != ""
+	return hasAnyTenantLabel(ns.GetLabels()) || TenantOwnerReferenceName(ns) != ""
 }
 
 func TenantOwnershipChanged(oldNs, newNs *corev1.Namespace) bool {
-	return TenanLabelValue(oldNs) != TenanLabelValue(newNs) ||
+	return !TenantLabelsEqual(oldNs.GetLabels(), newNs.GetLabels()) ||
 		HasTenantOwnership(oldNs) != HasTenantOwnership(newNs)
 }
 
@@ -91,6 +174,7 @@ func AddNamespaceNameLabels(labels map[string]string, ns *corev1.Namespace) {
 
 func AddTenantNameLabel(labels map[string]string, tnt *capsulev1beta2.Tenant) {
 	labels[meta.TenantLabel] = tnt.GetName()
+	labels[meta.NewTenantLabel] = tnt.GetName()
 }
 
 func HasCustomResourceQuotaAnnotation(tenant *capsulev1beta2.Tenant) bool {

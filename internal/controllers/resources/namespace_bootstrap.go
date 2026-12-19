@@ -22,7 +22,7 @@ import (
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/pkg/api"
-	"github.com/projectcapsule/capsule/pkg/api/meta"
+	"github.com/projectcapsule/capsule/pkg/tenant"
 )
 
 // Bootstrap uses the controller's ordinary workqueue, with at most one key per
@@ -132,8 +132,8 @@ func (r *NamespaceTrigger) bootstrapHandler() handler.EventHandler {
 			return
 		}
 
-		name := object.GetLabels()[meta.TenantLabel]
-		if name == "" || !object.GetDeletionTimestamp().IsZero() {
+		name, err := tenant.TenantLabelValueFromLabels(object.GetLabels())
+		if err != nil || name == "" || !object.GetDeletionTimestamp().IsZero() {
 			return
 		}
 

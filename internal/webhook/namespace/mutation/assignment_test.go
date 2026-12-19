@@ -19,7 +19,9 @@ import (
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/api/rbac"
+	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
 	capevents "github.com/projectcapsule/capsule/pkg/runtime/events"
+	tenantindexer "github.com/projectcapsule/capsule/pkg/runtime/indexers/tenant"
 	"github.com/projectcapsule/capsule/pkg/tenant"
 	"github.com/projectcapsule/capsule/pkg/users"
 )
@@ -182,6 +184,79 @@ func TestOwnerReferenceHandlerRepairsTenantOwnerReferences(t *testing.T) {
 	}
 }
 
+func TestOwnerReferenceHandlerCreateWithNilLabels(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	owner := rbac.CoreOwnerSpec{Name: "alice", Kind: rbac.UserOwner}
+	green := testTenant("green", "green-uid")
+	green.Spec.Owners = rbac.OwnerListSpec{{CoreOwnerSpec: owner}}
+	green.Status.Owners = rbac.OwnerStatusListSpec{owner}
+	ownerIdx := tenantindexer.OwnerReference{}
+	c := fake.NewClientBuilder().
+		WithScheme(testScheme(t)).
+		WithObjects(green, &capsulev1beta2.CapsuleConfiguration{Name: "default"}).
+		WithIndex(ownerIdx.Object(), ownerIdx.Field(), ownerIdx.Func()).
+		Build()
+	cfg := configuration.NewCapsuleConfiguration(ctx, c, c, nil, "default")
+	recorder := capevents.NewEventRecorder(nil, logr.Discard(), nil, nil)
+	ns := &corev1.Namespace{Name: "workloads"}
+
+	response := (&ownerReferenceHandler{cfg: cfg}).OnCreate(
+		c,
+		c,
+		users.AdmissionUser{Type: users.AdmissionUserCapsule, Username: owner.Name},
+		ns,
+		nil,
+		recorder,
+	)(ctx, admission.Request{})
+
+	if response != nil {
+		t.Fatalf("expected create to proceed, got response %#v", response)
+	}
+	assertTenantAssignment(t, ns, green)
+}
+
+func TestOwnerReferenceHandlerRejectsConflictingOrEmptyLabelsOnUpdate(t *testing.T) {
+	t.Parallel()
+
+	owner := rbac.CoreOwnerSpec{Name: "alice", Kind: rbac.UserOwner}
+	green := testTenant("green", "green-uid")
+	green.Status.Owners = rbac.OwnerStatusListSpec{owner}
+	blue := testTenant("blue", "blue-uid")
+	oldNs := testTenantNamespace("workloads", green)
+	recorder := capevents.NewEventRecorder(nil, logr.Discard(), nil, nil)
+
+	for _, tc := range []struct {
+		name   string
+		labels map[string]string
+	}{
+		{name: "conflicting labels", labels: map[string]string{meta.TenantLabel: green.Name, meta.NewTenantLabel: blue.Name}},
+		{name: "empty new label", labels: map[string]string{meta.TenantLabel: green.Name, meta.NewTenantLabel: ""}},
+		{name: "empty legacy label", labels: map[string]string{meta.TenantLabel: "", meta.NewTenantLabel: green.Name}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, green, blue)
+			newNs := oldNs.DeepCopy()
+			newNs.Labels = tc.labels
+
+			response := (&ownerReferenceHandler{}).OnUpdate(
+				c,
+				c,
+				users.AdmissionUser{Type: users.AdmissionUserCapsule, Username: owner.Name},
+				newNs,
+				oldNs.DeepCopy(),
+				nil,
+				recorder,
+			)(context.Background(), admission.Request{})
+
+			if response == nil || response.Allowed {
+				t.Fatalf("expected %s to be denied, got %#v", tc.name, response)
+			}
+		})
+	}
+}
+
 func TestOwnerReferenceHandlerRejectsNonOwnerJoin(t *testing.T) {
 	t.Parallel()
 
@@ -223,8 +298,12 @@ func testTenantNamespace(name string, tnt *capsulev1beta2.Tenant) *corev1.Namesp
 func assertTenantAssignment(t *testing.T, ns *corev1.Namespace, tnt *capsulev1beta2.Tenant) {
 	t.Helper()
 
-	if got := tenant.TenanLabelValue(ns); got != tnt.GetName() {
-		t.Fatalf("tenant label = %q, want %q", got, tnt.GetName())
+	if got := ns.GetLabels()[meta.TenantLabel]; got != tnt.GetName() {
+		t.Fatalf("%s = %q, want %q", meta.TenantLabel, got, tnt.GetName())
+	}
+
+	if got := ns.GetLabels()[meta.NewTenantLabel]; got != tnt.GetName() {
+		t.Fatalf("%s = %q, want %q", meta.NewTenantLabel, got, tnt.GetName())
 	}
 
 	refs := tenant.TenantOwnerReferences(ns)

@@ -17,7 +17,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
-	"github.com/projectcapsule/capsule/pkg/api/meta"
 	tenantresourceindexer "github.com/projectcapsule/capsule/pkg/runtime/indexers/tenantresource"
 	"github.com/projectcapsule/capsule/pkg/tenant"
 )
@@ -110,15 +109,15 @@ func (r *namespacedResourceController) tenantNamespaceHandler() handler.EventHan
 
 			var requests []reconcile.Request
 
-			label := obj.GetLabels()[meta.TenantLabel]
+			label, err := tenant.TenantLabelValueFromLabels(obj.GetLabels())
 
-			if !profileOnly && label != "" {
+			if !profileOnly && err == nil && label != "" {
 				requests = r.enqueueTenantResourcesForNamespace(ctx, obj)
 			}
 
-			// Owner-reference-only namespaces can also change the effective profile.
+			// Owner-reference-only or conflicting-label namespaces can also change the effective profile.
 			// The profile mapper validates the live Tenant UID before selecting sources.
-			if profileOnly || label == "" || !slices.ContainsFunc(obj.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
+			if profileOnly || err != nil || label == "" || !slices.ContainsFunc(obj.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
 				return tenant.IsTenantOwnerReference(ref) && ref.Name == label
 			}) {
 				requests = append(requests, r.enqueueTenantResourcesForNamespaceProfile(ctx, obj)...)
@@ -136,10 +135,12 @@ func (r *namespacedResourceController) tenantNamespaceHandler() handler.EventHan
 
 	return handler.Funcs{
 		CreateFunc: func(ctx context.Context, e event.CreateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			if e.Object != nil && e.Object.GetLabels()[meta.TenantLabel] == "" {
-				enqueue(ctx, queue, true, e.Object)
+			if e.Object != nil {
+				if label, err := tenant.TenantLabelValueFromLabels(e.Object.GetLabels()); err != nil || label == "" {
+					enqueue(ctx, queue, true, e.Object)
 
-				return
+					return
+				}
 			}
 			// Simple manifests are installed by the fair namespace bootstrap queue.
 			// Dynamic sources still need their full gather after membership changes.
@@ -158,7 +159,7 @@ func (r *namespacedResourceController) tenantNamespaceHandler() handler.EventHan
 				return
 			}
 
-			membershipChanged := e.ObjectOld.GetLabels()[meta.TenantLabel] != e.ObjectNew.GetLabels()[meta.TenantLabel] || !reflect.DeepEqual(e.ObjectOld.GetOwnerReferences(), e.ObjectNew.GetOwnerReferences())
+			membershipChanged := !tenant.TenantLabelsEqual(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) || !reflect.DeepEqual(e.ObjectOld.GetOwnerReferences(), e.ObjectNew.GetOwnerReferences())
 			if membershipChanged {
 				enqueue(ctx, queue, false, e.ObjectOld, e.ObjectNew)
 

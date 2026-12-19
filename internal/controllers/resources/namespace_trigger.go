@@ -156,8 +156,14 @@ func (r *NamespaceTrigger) reconcileNamespace(ctx context.Context, request recon
 		return reconcile.Result{}, err
 	}
 
-	tntName, found := namespace.GetLabels()[meta.TenantLabel]
-	if !found {
+	tntName, err := tenant.TenantLabelValue(&namespace)
+	if err != nil {
+		log.V(5).Info("invalid Tenant labels on Namespace", "error", err)
+
+		return reconcile.Result{}, nil
+	}
+
+	if tntName == "" {
 		log.V(5).Info("cannot retrieve Tenant ownership from Namespace's Tenant label")
 
 		return reconcile.Result{}, nil
@@ -566,6 +572,19 @@ func (r *NamespaceTrigger) targetsNamespace(
 	namespace *corev1.Namespace,
 	resourceIndex int,
 ) (bool, error) {
+	tntName, err := tenant.TenantLabelValue(namespace)
+	if err != nil {
+		log.V(5).Info("Namespace has invalid tenant labels, ignoring", "resource", resourceIndex, "error", err)
+
+		return false, nil
+	}
+
+	if tntName != tnt.GetName() {
+		log.V(5).Info("Namespace is not targeted by the resource, ignoring", "resource", resourceIndex)
+
+		return false, nil
+	}
+
 	selector, err := r.collector.namespaceSelector(tnt, resource)
 	if err != nil {
 		return false, err

@@ -79,7 +79,14 @@ func (r *Manager) reconcileNamespaceCleanup(ctx context.Context, request reconci
 		return reconcile.Result{}, nil
 	}
 
-	if label := tenant.TenanLabelValue(ns); label != "" && label != refs[0].Name {
+	label, err := tenant.TenantLabelValue(ns)
+	if err != nil {
+		ctrl.LoggerFrom(ctx).V(5).Info("skipping namespace cleanup due to invalid tenant labels", "error", err)
+
+		return reconcile.Result{}, nil
+	}
+
+	if label != "" && label != refs[0].Name {
 		return reconcile.Result{}, nil
 	}
 

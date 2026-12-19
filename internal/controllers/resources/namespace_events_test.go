@@ -211,7 +211,7 @@ func namespaceEventFixture(t testing.TB, namespaces int) (*namespacedResourceCon
 }
 
 func TestNamespaceEventsDispatchOnceAndPreserveScope(t *testing.T) {
-	for _, change := range []string{"startup", "create", "delete", "profile", "termination", "owner-only", "stale-owner", "reassignment"} {
+	for _, change := range []string{"startup", "create", "create-new-label", "delete", "profile", "backfill", "conflict-label", "empty-label", "termination", "owner-only", "stale-owner", "reassignment"} {
 		t.Run(change, func(t *testing.T) {
 			r, ns := namespaceEventFixture(t, 2)
 			lists, gets := 0, 0
@@ -228,7 +228,7 @@ func TestNamespaceEventsDispatchOnceAndPreserveScope(t *testing.T) {
 			h := r.tenantNamespaceHandler()
 			queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 			defer queue.ShutDown()
-			wantLists, wantGets := 3, 0
+			wantLists, wantGets := 4, 0
 			want := []reconcile.Request{{Namespace: "a-0", Name: "health"}, {Namespace: "a-0", Name: "legacy"}}
 			after := ns.DeepCopy()
 			switch change {
@@ -242,12 +242,29 @@ func TestNamespaceEventsDispatchOnceAndPreserveScope(t *testing.T) {
 				h.Create(t.Context(), event.CreateEvent{Object: ns}, queue)
 				want = want[:1]
 				wantGets = 2
+			case "create-new-label":
+				after.Labels = map[string]string{meta.NewTenantLabel: "a"}
+				h.Create(t.Context(), event.CreateEvent{Object: after}, queue)
+				want = want[:1]
+				wantGets = 2
 			case "delete":
 				h.Delete(t.Context(), event.DeleteEvent{Object: ns}, queue)
 			case "profile":
 				after.Labels["profile"] = "selected"
 				h.Update(t.Context(), event.UpdateEvent{ObjectOld: ns, ObjectNew: after}, queue)
 				wantLists, wantGets = 2, 1
+			case "backfill":
+				after.Labels[meta.NewTenantLabel] = "a"
+				h.Update(t.Context(), event.UpdateEvent{ObjectOld: ns, ObjectNew: after}, queue)
+				wantLists = 8
+			case "conflict-label":
+				after.Labels[meta.NewTenantLabel] = "b"
+				h.Update(t.Context(), event.UpdateEvent{ObjectOld: ns, ObjectNew: after}, queue)
+				wantLists, wantGets = 6, 1
+			case "empty-label":
+				after.Labels[meta.NewTenantLabel] = ""
+				h.Update(t.Context(), event.UpdateEvent{ObjectOld: ns, ObjectNew: after}, queue)
+				wantLists, wantGets = 6, 1
 			case "termination":
 				after.DeletionTimestamp = new(metav1.Now())
 				h.Update(t.Context(), event.UpdateEvent{ObjectOld: ns, ObjectNew: after}, queue)
@@ -265,7 +282,7 @@ func TestNamespaceEventsDispatchOnceAndPreserveScope(t *testing.T) {
 				after.Labels[meta.TenantLabel] = "b"
 				after.OwnerReferences[0].Name, after.OwnerReferences[0].UID = "b", "uid-b"
 				h.Update(t.Context(), event.UpdateEvent{ObjectOld: ns, ObjectNew: after}, queue)
-				wantLists = 6
+				wantLists = 8
 				want = append(want, reconcile.Request{Namespace: "b-0", Name: "health"}, reconcile.Request{Namespace: "b-0", Name: "legacy"})
 			}
 			var requests []reconcile.Request
