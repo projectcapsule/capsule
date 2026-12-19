@@ -75,7 +75,11 @@ func ResolveNamespaceTenant(
 		return nil, nil
 	}
 
-	label := TenanLabelValue(ns)
+	label, err := TenantLabelValue(ns)
+	if err != nil {
+		return nil, err
+	}
+
 	refs := TenantOwnerReferences(ns)
 
 	switch {
@@ -108,6 +112,73 @@ func ResolveNamespaceTenant(
 	return tnt, nil
 }
 
+// ListTenantNamespacesByLabels lists namespaces matching either the legacy or
+// new tenant label for tenantName, combined with baseSelector, skips
+// namespaces with conflicting or explicitly empty tenant labels, and
+// deduplicates namespaces that carry both labels. It works with both cached
+// clients and direct API readers.
+func ListTenantNamespacesByLabels(
+	ctx context.Context,
+	reader client.Reader,
+	tenantName string,
+	baseSelector labels.Selector,
+) ([]corev1.Namespace, error) {
+	if baseSelector == nil {
+		baseSelector = labels.NewSelector()
+	}
+
+	var result []corev1.Namespace
+
+	seenUID := make(map[string]struct{})
+	seenName := make(map[string]struct{})
+
+	for _, labelKey := range tenantLabelKeys {
+		tntRequirement, err := labels.NewRequirement(labelKey, selection.Equals, []string{tenantName})
+		if err != nil {
+			return nil, fmt.Errorf("unable to create requirement for Namespace filtering and resource replication: %w", err)
+		}
+
+		selector := baseSelector.DeepCopySelector().Add(*tntRequirement)
+
+		nsList := corev1.NamespaceList{}
+		if err := reader.List(ctx, &nsList, client.MatchingLabelsSelector{Selector: selector}); err != nil {
+			return nil, fmt.Errorf("cannot retrieve Namespaces for resource: %w", err)
+		}
+
+		if result == nil && len(nsList.Items) > 0 {
+			result = make([]corev1.Namespace, 0, len(nsList.Items))
+		}
+
+		for i := range nsList.Items {
+			ns := nsList.Items[i]
+
+			resolvedTenant, err := TenantLabelValue(&ns)
+			if err != nil || resolvedTenant != tenantName {
+				continue
+			}
+
+			if ns.UID != "" {
+				uid := string(ns.UID)
+				if _, exists := seenUID[uid]; exists {
+					continue
+				}
+
+				seenUID[uid] = struct{}{}
+			} else {
+				if _, exists := seenName[ns.Name]; exists {
+					continue
+				}
+
+				seenName[ns.Name] = struct{}{}
+			}
+
+			result = append(result, ns)
+		}
+	}
+
+	return result, nil
+}
+
 func CollectTenantNamespaceByLabel(
 	ctx context.Context,
 	c client.Client,
@@ -128,21 +199,5 @@ func CollectTenantNamespaceByLabel(
 
 	// Resources can be replicated only on Namespaces belonging to the same Global:
 	// preventing a boundary cross by enforcing the selection.
-	tntRequirement, err := labels.NewRequirement(meta.TenantLabel, selection.Equals, []string{tnt.GetName()})
-	if err != nil {
-		err = fmt.Errorf("unable to create requirement for Namespace filtering and resource replication: %w", err)
-
-		return nil, err
-	}
-
-	selector = selector.Add(*tntRequirement)
-	// Selecting the targeted Namespace according to the TenantResource specification.
-	ns := corev1.NamespaceList{}
-	if err = c.List(ctx, &ns, client.MatchingLabelsSelector{Selector: selector}); err != nil {
-		err = fmt.Errorf("cannot retrieve Namespaces for resource: %w", err)
-
-		return nil, err
-	}
-
-	return ns.Items, nil
+	return ListTenantNamespacesByLabels(ctx, c, tnt.GetName(), selector)
 }

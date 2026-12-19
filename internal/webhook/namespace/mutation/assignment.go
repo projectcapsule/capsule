@@ -57,12 +57,18 @@ func (h *ownerReferenceHandler) OnCreate(
 		if tnt == nil {
 			return ad.Deny(
 				"Unable to assign namespace to tenant. Please use " +
+					meta.NewTenantLabel +
+					" (or " +
 					meta.TenantLabel +
-					" label when creating a namespace",
+					") label when creating a namespace",
 			)
 		}
 
 		labels := ns.GetLabels()
+		if labels == nil {
+			labels = make(map[string]string)
+		}
+
 		tenant.AddNamespaceNameLabels(labels, ns)
 		tenant.AddTenantNameLabel(labels, tnt)
 		ns.SetLabels(labels)
@@ -203,7 +209,12 @@ func (h *ownerReferenceHandler) tenantForUpdate(
 }
 
 func namespaceReferencesTenant(ns *corev1.Namespace, tnt *capsulev1beta2.Tenant) bool {
-	if tenant.TenanLabelValue(ns) == tnt.GetName() {
+	label, err := tenant.TenantLabelValue(ns)
+	if err != nil {
+		return false
+	}
+
+	if label == tnt.GetName() {
 		return true
 	}
 
@@ -221,7 +232,11 @@ func requestedNamespaceTenant(
 	reader client.Reader,
 	ns *corev1.Namespace,
 ) (*capsulev1beta2.Tenant, error) {
-	label := tenant.TenanLabelValue(ns)
+	label, err := tenant.TenantLabelValue(ns)
+	if err != nil {
+		return nil, err
+	}
+
 	refs := tenant.TenantOwnerReferences(ns)
 
 	if len(refs) > 1 {

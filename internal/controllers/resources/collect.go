@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -604,11 +603,12 @@ func (co *Collector) handleRawItem(
 	return obj, nil
 }
 
-// Builds the selector matching the Namespaces of the given Tenant which are targeted by
-// the resource specification, allowing to evaluate a single Namespace without listing
-// them all.
+// Builds the selector matching the additional NamespaceSelector of the resource
+// specification, allowing to evaluate a single Namespace without listing them all.
+// Callers must enforce Tenant membership separately because labels.Selector cannot
+// express an OR across capsule.clastix.io/tenant and projectcapsule.dev/tenant.
 func (co *Collector) namespaceSelector(
-	tnt capsulev1beta2.Tenant,
+	_ capsulev1beta2.Tenant,
 	resource capsulev1beta2.ResourceSpec,
 ) (labels.Selector, error) {
 	selector := labels.NewSelector()
@@ -627,14 +627,7 @@ func (co *Collector) namespaceSelector(
 		}
 	}
 
-	// Resources can be replicated only on Namespaces belonging to the same Global:
-	// preventing a boundary cross by enforcing the selection.
-	tntRequirement, err := labels.NewRequirement(meta.TenantLabel, selection.Equals, []string{tnt.GetName()})
-	if err != nil {
-		return nil, fmt.Errorf("unable to create requirement for Namespace filtering and resource replication: %w", err)
-	}
-
-	return selector.Add(*tntRequirement), nil
+	return selector, nil
 }
 
 func (co *Collector) selectedTenantNamespaces(
@@ -651,18 +644,19 @@ func (co *Collector) selectedTenantNamespaces(
 	}
 
 	// Selecting the targeted Namespace according to the TenantResource specification.
-	namespaces := corev1.NamespaceList{}
-	if err = co.gatherClient.List(ctx, &namespaces, client.MatchingLabelsSelector{Selector: selector}); err != nil {
+	// Resources can be replicated only on Namespaces belonging to the same Tenant.
+	items, err := tenant.ListTenantNamespacesByLabels(ctx, co.gatherClient, tnt.GetName(), selector)
+	if err != nil {
 		log.Error(err, "cannot retrieve Namespaces for resource")
 
 		return nil, err
 	}
 
-	log.V(5).Info("retrieved namespaces", "size", len(namespaces.Items))
+	log.V(5).Info("retrieved namespaces", "size", len(items))
 
-	ns = make([]*corev1.Namespace, len(namespaces.Items))
-	for i := range namespaces.Items {
-		ns[i] = &namespaces.Items[i]
+	ns = make([]*corev1.Namespace, len(items))
+	for i := range items {
+		ns[i] = &items[i]
 	}
 
 	return ns, nil

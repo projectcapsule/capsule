@@ -80,6 +80,74 @@ func TestAddTenantNameLabel(t *testing.T) {
 	if got := labels[meta.TenantLabel]; got != "mytenant" {
 		t.Fatalf("expected %s to be %q, got %q", meta.TenantLabel, "mytenant", got)
 	}
+	if got := labels[meta.NewTenantLabel]; got != "mytenant" {
+		t.Fatalf("expected %s to be %q, got %q", meta.NewTenantLabel, "mytenant", got)
+	}
+}
+
+func TestTenantLabelValue(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		ns      *corev1.Namespace
+		want    string
+		wantErr bool
+	}{
+		{name: "nil namespace", ns: nil, want: ""},
+		{name: "no labels", ns: &corev1.Namespace{}, want: ""},
+		{name: "legacy only", ns: &corev1.Namespace{Labels: map[string]string{meta.TenantLabel: "green"}}, want: "green"},
+		{name: "new only", ns: &corev1.Namespace{Labels: map[string]string{meta.NewTenantLabel: "green"}}, want: "green"},
+		{name: "both matching", ns: &corev1.Namespace{Labels: map[string]string{meta.TenantLabel: "green", meta.NewTenantLabel: "green"}}, want: "green"},
+		{name: "mismatch", ns: &corev1.Namespace{Labels: map[string]string{meta.TenantLabel: "green", meta.NewTenantLabel: "blue"}}, wantErr: true},
+		{name: "legacy empty", ns: &corev1.Namespace{Labels: map[string]string{meta.TenantLabel: ""}}, wantErr: true},
+		{name: "new empty", ns: &corev1.Namespace{Labels: map[string]string{meta.NewTenantLabel: ""}}, wantErr: true},
+		{name: "legacy set new empty", ns: &corev1.Namespace{Labels: map[string]string{meta.TenantLabel: "green", meta.NewTenantLabel: ""}}, wantErr: true},
+		{name: "legacy empty new set", ns: &corev1.Namespace{Labels: map[string]string{meta.TenantLabel: "", meta.NewTenantLabel: "green"}}, wantErr: true},
+		{name: "both empty", ns: &corev1.Namespace{Labels: map[string]string{meta.TenantLabel: "", meta.NewTenantLabel: ""}}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := tenant.TenantLabelValue(tt.ns)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("TenantLabelValue() error = %v, wantErr %t", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Fatalf("TenantLabelValue() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTenantLabelsEqual(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		a, b map[string]string
+		want bool
+	}{
+		{name: "both nil", want: true},
+		{name: "identical dual labels", a: map[string]string{meta.TenantLabel: "a", meta.NewTenantLabel: "a"}, b: map[string]string{meta.TenantLabel: "a", meta.NewTenantLabel: "a"}, want: true},
+		{name: "unrelated label ignored", a: map[string]string{meta.TenantLabel: "a", "k": "1"}, b: map[string]string{meta.TenantLabel: "a", "k": "2"}, want: true},
+		{name: "backfill new label", a: map[string]string{meta.TenantLabel: "a"}, b: map[string]string{meta.TenantLabel: "a", meta.NewTenantLabel: "a"}, want: false},
+		{name: "remove legacy label", a: map[string]string{meta.TenantLabel: "a", meta.NewTenantLabel: "a"}, b: map[string]string{meta.NewTenantLabel: "a"}, want: false},
+		{name: "explicit empty differs from absent", a: map[string]string{meta.TenantLabel: "a"}, b: map[string]string{meta.TenantLabel: "a", meta.NewTenantLabel: ""}, want: false},
+		{name: "value changed", a: map[string]string{meta.NewTenantLabel: "a"}, b: map[string]string{meta.NewTenantLabel: "b"}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tenant.TenantLabelsEqual(tt.a, tt.b); got != tt.want {
+				t.Fatalf("TenantLabelsEqual() = %t, want %t", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestHasConsistentTenantReference(t *testing.T) {
@@ -106,6 +174,34 @@ func TestHasConsistentTenantReference(t *testing.T) {
 				Labels:          map[string]string{meta.TenantLabel: "green"},
 				OwnerReferences: []metav1.OwnerReference{tenantRef("green")}},
 			want: true,
+		},
+		{
+			name: "matching new label and owner reference",
+			ns: &corev1.Namespace{
+				Labels:          map[string]string{meta.NewTenantLabel: "green"},
+				OwnerReferences: []metav1.OwnerReference{tenantRef("green")}},
+			want: true,
+		},
+		{
+			name: "matching both labels and owner reference",
+			ns: &corev1.Namespace{
+				Labels:          map[string]string{meta.TenantLabel: "green", meta.NewTenantLabel: "green"},
+				OwnerReferences: []metav1.OwnerReference{tenantRef("green")}},
+			want: true,
+		},
+		{
+			name: "conflicting labels with owner reference",
+			ns: &corev1.Namespace{
+				Labels:          map[string]string{meta.TenantLabel: "green", meta.NewTenantLabel: "blue"},
+				OwnerReferences: []metav1.OwnerReference{tenantRef("green")}},
+			want: false,
+		},
+		{
+			name: "explicit empty new label",
+			ns: &corev1.Namespace{
+				Labels:          map[string]string{meta.TenantLabel: "green", meta.NewTenantLabel: ""},
+				OwnerReferences: []metav1.OwnerReference{tenantRef("green")}},
+			want: false,
 		},
 		{
 			name: "label only",

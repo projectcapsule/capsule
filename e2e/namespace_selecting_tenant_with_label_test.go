@@ -66,13 +66,34 @@ var _ = Describe("creating a Namespace with Tenant selector when user owns multi
 		EventuallyDeletion(t2)
 	})
 
-	It("should be assigned to the selected Tenant", func() {
-		ns := NewNamespace("", map[string]string{
-			meta.TenantLabel: t2.Name,
-		})
+	It("should be assigned to the selected Tenant with either tenant label", func() {
+		for _, labels := range []map[string]string{
+			{meta.TenantLabel: t2.Name},
+			{meta.NewTenantLabel: t2.Name},
+			{meta.TenantLabel: t2.Name, meta.NewTenantLabel: t2.Name},
+		} {
+			ns := NewNamespace("", labels)
 
-		NamespaceCreation(ns, t2.Spec.Owners[0].UserSpec, defaultTimeoutInterval).Should(Succeed())
-		NamespaceIsPartOfTenant(t2, ns).Should(Succeed())
+			NamespaceCreation(ns, t2.Spec.Owners[0].UserSpec, defaultTimeoutInterval).Should(Succeed())
+			NamespaceIsPartOfTenant(t2, ns).Should(Succeed())
+
+			Eventually(func() error {
+				return k8sClient.Get(context.TODO(), types.NamespacedName{Name: ns.GetName()}, ns)
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			Expect(ns.Labels).To(HaveKeyWithValue(meta.TenantLabel, t2.Name))
+			Expect(ns.Labels).To(HaveKeyWithValue(meta.NewTenantLabel, t2.Name))
+		}
+	})
+
+	It("should reject conflicting or explicitly empty tenant labels", func() {
+		for _, labels := range []map[string]string{
+			{meta.TenantLabel: t1.Name, meta.NewTenantLabel: t2.Name},
+			{meta.TenantLabel: t1.Name, meta.NewTenantLabel: ""},
+			{meta.TenantLabel: "", meta.NewTenantLabel: t2.Name},
+		} {
+			ns := NewNamespace("", labels)
+			NamespaceCreation(ns, t1.Spec.Owners[0].UserSpec, defaultTimeoutInterval).ShouldNot(Succeed())
+		}
 	})
 
 	It("prevent reassignment via labels from owners", func() {
@@ -96,10 +117,10 @@ var _ = Describe("creating a Namespace with Tenant selector when user owns multi
 			}
 
 			err := PatchNamespace(ns, ownerClient(t2.Spec.Owners[0].UserSpec), patch)
-			Expect(err).NotTo(HaveOccurred())
+			Expect(err).To(HaveOccurred())
 
 			new := &corev1.Namespace{}
-			k8sClient.Get(context.TODO(), types.NamespacedName{Name: ns.GetName()}, new)
+			Expect(k8sClient.Get(context.TODO(), types.NamespacedName{Name: ns.GetName()}, new)).To(Succeed())
 
 			NamespaceIsPartOfTenant(t1, new).Should(Succeed())
 		})

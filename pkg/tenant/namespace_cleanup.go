@@ -57,7 +57,7 @@ func NamespacedCascadingCleanup(ctx context.Context, reader client.Reader, disco
 			return err
 		}
 
-		if current.UID != ns.UID || current.DeletionTimestamp == nil || !reflect.DeepEqual(TenantOwnerReferences(current), TenantOwnerReferences(ns)) || TenanLabelValue(current) != TenanLabelValue(ns) {
+		if current.UID != ns.UID || current.DeletionTimestamp == nil || !reflect.DeepEqual(TenantOwnerReferences(current), TenantOwnerReferences(ns)) || !TenantLabelsEqual(current.GetLabels(), ns.GetLabels()) {
 			return errCleanupNamespaceChanged
 		}
 

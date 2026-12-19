@@ -33,7 +33,7 @@ import (
 )
 
 func TestNamespaceBootstrapUsesLiveTargetOwnership(t *testing.T) {
-	for _, change := range []string{"unchanged", "moved", "recreated", "terminating", "missing", "read-error", "label-only", "stale-owner", "label-owner-disagree"} {
+	for _, change := range []string{"unchanged", "new-label-only", "dual-label", "conflicting-labels", "empty-label", "moved", "recreated", "terminating", "missing", "read-error", "label-only", "stale-owner", "label-owner-disagree"} {
 		t.Run(change, func(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
@@ -44,6 +44,16 @@ func TestNamespaceBootstrapUsesLiveTargetOwnership(t *testing.T) {
 			live := stale.DeepCopy()
 			wantTenant := "a"
 			switch change {
+			case "new-label-only":
+				live.Labels = map[string]string{meta.NewTenantLabel: a.Name}
+			case "dual-label":
+				live.Labels = map[string]string{meta.TenantLabel: a.Name, meta.NewTenantLabel: a.Name}
+			case "conflicting-labels":
+				live.Labels = map[string]string{meta.TenantLabel: a.Name, meta.NewTenantLabel: b.Name}
+				wantTenant = ""
+			case "empty-label":
+				live.Labels = map[string]string{meta.TenantLabel: a.Name, meta.NewTenantLabel: ""}
+				wantTenant = ""
 			case "moved", "recreated":
 				live.Labels[meta.TenantLabel] = b.Name
 				live.OwnerReferences[0].Name, live.OwnerReferences[0].UID = b.Name, b.UID
@@ -103,7 +113,7 @@ func TestNamespaceBootstrapUsesLiveTargetOwnership(t *testing.T) {
 			}
 			require.Zero(t, cachedNamespaceReads)
 			require.Equal(t, 1, liveReads)
-			if change != "unchanged" && change != "moved" && change != "recreated" {
+			if change != "unchanged" && change != "new-label-only" && change != "dual-label" && change != "moved" && change != "recreated" {
 				require.Zero(t, sourceLists, "invalid, missing or terminating ownership must not gather replication sources")
 			}
 			if wantTenant == "" {

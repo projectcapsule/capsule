@@ -372,18 +372,20 @@ func (r *namespacedResourceController) enqueueTenantResourcesForNamespace(
 		return nil
 	}
 
-	labelValue, ok := ns.Labels[meta.TenantLabel]
-	if !ok || labelValue == "" {
+	labelValue, err := tenant.TenantLabelValue(ns)
+	if err != nil {
+		r.log.Error(err, "failed to resolve tenant label for namespace", "namespace", ns.Name)
+
 		return nil
 	}
 
-	var namespaces corev1.NamespaceList
-	if err := r.client.List(
-		ctx,
-		&namespaces,
-		client.MatchingLabels{meta.TenantLabel: labelValue},
-	); err != nil {
-		r.log.Error(err, "failed to list namespaces by label", "label", meta.TenantLabel, "value", labelValue)
+	if labelValue == "" {
+		return nil
+	}
+
+	namespaces, err := tenant.ListTenantNamespacesByLabels(ctx, r.client, labelValue, nil)
+	if err != nil {
+		r.log.Error(err, "failed to list namespaces by tenant labels", "value", labelValue)
 
 		return nil
 	}
@@ -392,8 +394,8 @@ func (r *namespacedResourceController) enqueueTenantResourcesForNamespace(
 	seen := make(map[types.NamespacedName]struct{})
 
 	nsSet := sets.New[string]()
-	for i := range namespaces.Items {
-		nsSet.Insert(namespaces.Items[i].Name)
+	for i := range namespaces {
+		nsSet.Insert(namespaces[i].Name)
 	}
 
 	items, err := r.sources.list(ctx, r.client, nsSet)
