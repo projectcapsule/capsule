@@ -5,6 +5,8 @@ package v1beta2
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
@@ -36,6 +38,19 @@ func (in *Tenant) GetPromotionRoleBindings() []rbac.AdditionalRoleBindingsWithNa
 	}
 
 	return roleBindings
+}
+
+// HasNamespaceQuota reports whether the Tenant limits its number of Namespaces.
+func (in *Tenant) HasNamespaceQuota() bool {
+	return in.Spec.NamespaceOptions != nil && in.Spec.NamespaceOptions.Quota != nil
+}
+
+// GetNamespaceLedgerName is the name of the QuantityLedger, in the controller
+// Namespace, that coordinates admission against the Tenant's Namespace quota.
+func (in *Tenant) GetNamespaceLedgerName() string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%s", in.Name, in.UID))
+
+	return fmt.Sprintf("tenant-namespaces-%x", sum[:16])
 }
 
 func (in *Tenant) IsFull() bool {

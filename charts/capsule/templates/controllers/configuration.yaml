@@ -152,7 +152,7 @@ spec:
               - namespaces/status
               - namespaces/finalize
             scope: '*'
-        sideEffects: None
+        sideEffects: NoneOnDryRun
         timeoutSeconds: {{ $.Values.webhooks.validatingWebhooksTimeoutSeconds }}
         {{- end }}
       {{- end }}
