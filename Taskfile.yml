@@ -795,6 +795,9 @@ tasks:
           --set 'manager.controllers.replications.options.workers=4' \
           --set 'manager.controllers.replications.options.clientConnectionQPS=2000' \
           --set 'manager.controllers.replications.options.clientConnectionBurst=1000' \
+          --set 'certManager.generateCertificates=false' \
+          --set 'tls.enableController=true' \
+          --set 'tls.create=true' \
           --set 'manager.image.pullPolicy=Never' \
           --set 'manager.resources=null'\
           --set-string "manager.image.registry=${CAPSULE_IMG%%/*}" \
