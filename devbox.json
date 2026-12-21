@@ -3,7 +3,7 @@
   "packages": {
     "go": "1.27.4",
     "go-task": "3.53.1",
-    "prek": "0.5.11",
+    "prek": "0.6.0",
     "kubernetes-controller-tools": "0.23.0",
     "ko": "0.19.1",
     "golangci-lint": "2.15.0",
