@@ -201,19 +201,8 @@ func (h *replicaHandler) handler(
 		return ad.Denyf("resource %s is protected by a capsule replication; its managing parent is not yet available", req.Name)
 	}
 
-	if old.Labels[meta.CreatedByCapsuleLabel] == meta.ValueControllerReplications ||
-		old.Labels[meta.NewManagedByCapsuleLabel] == meta.ValueControllerReplications {
-		// Current unprotected targets also carry tracking labels. Only an
-		// authoritative lifecycle status can distinguish them from legacy targets
-		// whose protection has not reached the status index yet.
-		unprotected, err := replicationKnownUnprotected(ctx, c, reader, old, gvkKey, req.UserInfo.Username)
-		if err != nil {
-			return ad.ErroredResponse(err)
-		}
-
-		if !unprotected {
-			return ad.Denyf("resource %s is protected by a capsule replication; its managing parent is not yet available", req.Name)
-		}
+	if response, done := trackedReplicationResponse(ctx, c, reader, req, old, gvkKey, update); done {
+		return response
 	}
 
 	// A Scale cannot carry or change the parent's replication markers.
@@ -222,6 +211,42 @@ func (h *replicaHandler) handler(
 	}
 
 	return nil
+}
+
+// Current unprotected targets also carry tracking labels. Only an authoritative
+// lifecycle status can distinguish them from legacy targets whose protection has
+// not reached the status index yet. done reports that response decides the request.
+func trackedReplicationResponse(
+	ctx context.Context,
+	c client.Client,
+	reader client.Reader,
+	req admission.Request,
+	old *metav1.PartialObjectMetadata,
+	gvkKey string,
+	update bool,
+) (response *admission.Response, done bool) {
+	if old.Labels[meta.CreatedByCapsuleLabel] != meta.ValueControllerReplications &&
+		old.Labels[meta.NewManagedByCapsuleLabel] != meta.ValueControllerReplications {
+		return nil, false
+	}
+
+	// A pruned unprotected target is no longer listed by its parent. Other
+	// controllers must still be able to release their finalizers once it is
+	// deleting; that update cannot change anything else about the target.
+	if update && handlers.IsFinalizerRemoval(req) {
+		return nil, true
+	}
+
+	unprotected, err := replicationKnownUnprotected(ctx, c, reader, old, gvkKey, req.UserInfo.Username)
+	if err != nil {
+		return ad.ErroredResponse(err), true
+	}
+
+	if !unprotected {
+		return ad.Denyf("resource %s is protected by a capsule replication; its managing parent is not yet available", req.Name), true
+	}
+
+	return nil, false
 }
 
 // A scale write changes the replicated parent, but its Kind is Scale. Resource

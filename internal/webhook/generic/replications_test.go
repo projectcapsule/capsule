@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1253,5 +1254,143 @@ func BenchmarkReplicationBoundedManagerAdmission(b *testing.B) {
 				}
 			}
 		}
+	}
+}
+
+// Pruning removes the item from the tenant-a parent's status before deletion.
+func pruneReplicationParentItems(t testing.TB, c client.Client, global bool) {
+	t.Helper()
+	var parent client.Object = &capsulev1beta2.TenantResource{}
+	key := client.ObjectKey{Namespace: "tenant-a", Name: "parent"}
+	if global {
+		parent, key = &capsulev1beta2.GlobalTenantResource{}, client.ObjectKey{Name: "tenant-a"}
+	}
+	require.NoError(t, c.Get(t.Context(), key, parent))
+	switch parent := parent.(type) {
+	case *capsulev1beta2.TenantResource:
+		parent.Status.ProcessedItems = nil
+	case *capsulev1beta2.GlobalTenantResource:
+		parent.Status.ProcessedItems = nil
+	}
+	require.NoError(t, c.Update(t.Context(), parent))
+}
+
+// A pruned copy keeps its tracking labels and replication field manager while
+// third-party finalizers delay its removal; the parent no longer lists it.
+func replicationTerminatingFixture(t testing.TB, global bool, marker string, change func(old, next *unstructured.Unstructured)) (client.Client, admission.Request) {
+	t.Helper()
+	c, req := replicationAdmissionFixture(t, global, false, 2)
+	pruneReplicationParentItems(t, c, global)
+
+	value := meta.ValueControllerReplications
+	if marker == meta.ReplicationProtectionLabel {
+		value = meta.ValueTrue
+	}
+	old := &unstructured.Unstructured{}
+	require.NoError(t, old.UnmarshalJSON(req.OldObject.Raw))
+	old.SetUID("item-uid")
+	old.SetLabels(map[string]string{marker: value})
+	old.SetDeletionTimestamp(&metav1.Time{Time: metav1.Now().Rfc3339Copy().Time})
+	old.SetFinalizers([]string{"example.com/hold", "finalizers.fluxcd.io"})
+	require.NoError(t, unstructured.SetNestedField(old.Object, "value", "data", "key"))
+
+	next := old.DeepCopy()
+	next.SetFinalizers([]string{"finalizers.fluxcd.io"})
+	next.SetManagedFields(append(next.GetManagedFields(), metav1.ManagedFieldsEntry{Manager: "helm-controller"}))
+	if change != nil {
+		change(old, next)
+	}
+
+	var err error
+	req.OldObject.Raw, err = old.MarshalJSON()
+	require.NoError(t, err)
+	req.Object.Raw, err = next.MarshalJSON()
+	require.NoError(t, err)
+	req.Operation = admissionv1.Update
+	return c, req
+}
+
+func TestReplicationTerminatingFinalizerRemoval(t *testing.T) {
+	cases := []struct {
+		name   string
+		marker string
+		change func(old, next *unstructured.Unstructured)
+		allow  bool
+	}{
+		{name: "finalizer removal", marker: meta.NewManagedByCapsuleLabel, allow: true},
+		{name: "legacy marker finalizer removal", marker: meta.CreatedByCapsuleLabel, allow: true},
+		{name: "all finalizers removed", marker: meta.NewManagedByCapsuleLabel, allow: true, change: func(_, next *unstructured.Unstructured) {
+			next.SetFinalizers(nil)
+		}},
+		{name: "not terminating", marker: meta.NewManagedByCapsuleLabel, change: func(old, next *unstructured.Unstructured) {
+			old.SetDeletionTimestamp(nil)
+			next.SetDeletionTimestamp(nil)
+		}},
+		{name: "changes data", marker: meta.NewManagedByCapsuleLabel, change: func(_, next *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(next.Object, "changed", "data", "key"))
+		}},
+		{name: "changes labels", marker: meta.NewManagedByCapsuleLabel, change: func(_, next *unstructured.Unstructured) {
+			next.SetLabels(map[string]string{meta.NewManagedByCapsuleLabel: meta.ValueControllerReplications, "extra": "label"})
+		}},
+		{name: "changes annotations", marker: meta.NewManagedByCapsuleLabel, change: func(_, next *unstructured.Unstructured) {
+			next.SetAnnotations(map[string]string{"extra": "annotation"})
+		}},
+		{name: "adds finalizer", marker: meta.NewManagedByCapsuleLabel, change: func(old, next *unstructured.Unstructured) {
+			next.SetFinalizers(append(old.GetFinalizers(), "example.com/other"))
+		}},
+		{name: "reorders finalizers", marker: meta.NewManagedByCapsuleLabel, change: func(old, next *unstructured.Unstructured) {
+			old.SetFinalizers([]string{"a.example.com/one", "b.example.com/two", "c.example.com/three"})
+			next.SetFinalizers([]string{"c.example.com/three", "a.example.com/one"})
+		}},
+		{name: "removes capsule finalizer", marker: meta.NewManagedByCapsuleLabel, change: func(old, next *unstructured.Unstructured) {
+			old.SetFinalizers([]string{meta.ControllerFinalizer, "example.com/hold"})
+			next.SetFinalizers([]string{"example.com/hold"})
+		}},
+		{name: "explicit protection label", marker: meta.ReplicationProtectionLabel},
+		{name: "explicit protected-by label", marker: meta.ProtectedByCapsuleLabel},
+	}
+	for _, global := range []bool{false, true} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("global=%t/%s", global, tc.name), func(t *testing.T) {
+				c, req := replicationTerminatingFixture(t, global, tc.marker, tc.change)
+				lists, reads := 0, 0
+				c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						lists++
+						return c.List(ctx, list, opts...)
+					},
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						reads++
+						return c.Get(ctx, key, obj, opts...)
+					},
+				})
+				response := ReplicaHandler().OnUpdate(c, c, admission.NewDecoder(c.Scheme()), nil)(t.Context(), req)
+				if tc.allow {
+					require.Nil(t, response)
+					// The protected-item lookups still run; the parent is not read.
+					require.Equal(t, 2, lists)
+					require.Zero(t, reads)
+					return
+				}
+				require.NotNil(t, response)
+				require.False(t, response.Allowed)
+				require.EqualValues(t, 403, response.Result.Code)
+				require.Contains(t, response.Result.Message, "protected by a capsule replication")
+			})
+		}
+
+		// A Scale carries no finalizers, so the exemption cannot apply to it.
+		t.Run(fmt.Sprintf("global=%t/scale subresource", global), func(t *testing.T) {
+			c, req, parent := replicationScaleFixture(t, global, false, 1)
+			pruneReplicationParentItems(t, c, global)
+			req.Operation = admissionv1.Update
+			parent.metadata.Labels = map[string]string{meta.NewManagedByCapsuleLabel: meta.ValueControllerReplications}
+			parent.metadata.DeletionTimestamp = &metav1.Time{Time: metav1.Now().Rfc3339Copy().Time}
+			parent.metadata.Finalizers = []string{"example.com/hold"}
+			response := ReplicaHandler().OnUpdate(c, c, admission.NewDecoder(c.Scheme()), nil)(t.Context(), req)
+			require.NotNil(t, response)
+			require.False(t, response.Allowed)
+			require.Contains(t, response.Result.Message, "protected by a capsule replication")
+		})
 	}
 }

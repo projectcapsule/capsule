@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/pkg/api"
@@ -1453,6 +1454,156 @@ data:
 
 			expectConfigMapData(tenantANamespaces[0], "gtr-namespace-selector-prune", map[string]string{"mode": "selected"})
 			expectConfigMapDeleted(tenantANamespaces[1], "gtr-namespace-selector-prune")
+		})
+
+		It("lets other controllers release finalizers on pruned unprotected objects", Label("prune-finalizers"), func() {
+			const (
+				name      = "gtr-prune-finalizer"
+				finalizer = "example.com/hold"
+			)
+			gtr := newRawConfigMapGlobalTenantResource(name, map[string]string{"mode": "both"})
+			gtr.Spec.TenantSelector = metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key: "energy", Operator: metav1.LabelSelectorOpIn, Values: []string{energyA, energyB},
+			}}}
+			gtr.Spec.Resources[0].Policy = &apiruntime.ResourceReplicationPolicy{Protect: new(false), Deletion: apiruntime.ResourceDeletionPolicyRemove}
+			renameFirstRawConfigMap(gtr, name)
+			createGlobalTenantResource(gtr)
+			for _, ns := range allNamespaces {
+				expectConfigMapData(ns, name, map[string]string{"mode": "both"})
+			}
+
+			ownerA := impersonationClient(tenantAOwner.Name, withDefaultGroups([]string{tenantAOwner.Name}))
+			ownerB := impersonationClient(tenantBOwner.Name, withDefaultGroups([]string{tenantBOwner.Name}))
+			held := map[string]client.Client{tenantANamespaces[0]: ownerA, tenantBNamespaces[0]: ownerB}
+
+			By("holding the copies with a third-party finalizer")
+			for ns := range held {
+				DeferCleanup(func() {
+					Eventually(func() error {
+						cm := &corev1.ConfigMap{}
+						if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, cm); err != nil {
+							return client.IgnoreNotFound(err)
+						}
+						if !controllerutil.RemoveFinalizer(cm, finalizer) {
+							return nil
+						}
+
+						return client.IgnoreNotFound(k8sClient.Update(ctx, cm))
+					}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+				})
+			}
+			for ns, actor := range held {
+				Eventually(func(g Gomega) {
+					cm := &corev1.ConfigMap{}
+					g.Expect(actor.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, cm)).To(Succeed())
+					g.Expect(cm.Labels).To(HaveKeyWithValue(managedByLabel, meta.ValueControllerReplications))
+					if !controllerutil.ContainsFinalizer(cm, finalizer) {
+						cm.Finalizers = append(cm.Finalizers, finalizer)
+						g.Expect(actor.Update(ctx, cm)).To(Succeed())
+					}
+				}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			}
+
+			By("removing tenant A from the selection")
+			Eventually(func() error {
+				tnt := &capsulev1beta2.Tenant{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(tenantA), tnt); err != nil {
+					return err
+				}
+				tnt.Labels["energy"] = "eclipse-" + prefix
+
+				return k8sClient.Update(ctx, tnt)
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+			key := types.NamespacedName{Namespace: tenantANamespaces[0], Name: name}
+			Eventually(func(g Gomega) {
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, key, cm)).To(Succeed())
+				g.Expect(cm.DeletionTimestamp).NotTo(BeNil())
+				g.Expect(cm.Finalizers).To(ContainElement(finalizer))
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: tenantANamespaces[1], Name: name}, &corev1.ConfigMap{}))
+			}, defaultTimeoutInterval, defaultPollInterval).Should(BeTrue())
+
+			Eventually(func(g Gomega) {
+				current := &capsulev1beta2.GlobalTenantResource{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: gtr.Name}, current)).To(Succeed())
+				namespaces := make([]string, 0, len(current.Status.ProcessedItems))
+				for _, item := range current.Status.ProcessedItems {
+					if item.Name == name {
+						namespaces = append(namespaces, item.Namespace)
+					}
+				}
+				g.Expect(namespaces).NotTo(ContainElement(tenantANamespaces[0]))
+				g.Expect(namespaces).To(ContainElement(tenantBNamespaces[0]))
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+
+			By("denying a finalizer removal that also changes the terminating object")
+			for _, change := range []func(*corev1.ConfigMap){
+				func(cm *corev1.ConfigMap) { cm.Data["mode"] = "tampered" },
+				func(cm *corev1.ConfigMap) { cm.Labels["tampered"] = "true" },
+			} {
+				Eventually(func() error {
+					cm := &corev1.ConfigMap{}
+					if err := ownerA.Get(ctx, key, cm); err != nil {
+						return err
+					}
+					controllerutil.RemoveFinalizer(cm, finalizer)
+					change(cm)
+					err := ownerA.Update(ctx, cm)
+					if err == nil {
+						return StopTrying("tenant owner changed a terminating replicated object")
+					}
+					if apierrors.IsConflict(err) {
+						return err
+					}
+					if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "protected by a capsule replication") {
+						return StopTrying(fmt.Sprintf("expected replication protection denial, got: %v", err))
+					}
+
+					return nil
+				}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			}
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, key, cm)).To(Succeed())
+			Expect(cm.Finalizers).To(ContainElement(finalizer))
+			Expect(cm.Data).To(Equal(map[string]string{"mode": "both"}))
+			Expect(cm.Labels).NotTo(HaveKey("tampered"))
+
+			By("allowing the third-party controller to release its finalizer")
+			Eventually(func() error {
+				cm := &corev1.ConfigMap{}
+				if err := ownerA.Get(ctx, key, cm); err != nil {
+					return err
+				}
+				controllerutil.RemoveFinalizer(cm, finalizer)
+
+				return ownerA.Update(ctx, cm)
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.ConfigMap{}))
+			}, defaultTimeoutInterval, defaultPollInterval).Should(BeTrue())
+
+			By("keeping tenant B's still selected copy unaffected")
+			keyB := types.NamespacedName{Namespace: tenantBNamespaces[0], Name: name}
+			Consistently(func(g Gomega) {
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, keyB, cm)).To(Succeed())
+				g.Expect(cm.DeletionTimestamp).To(BeNil())
+				g.Expect(cm.Finalizers).To(ContainElement(finalizer))
+				g.Expect(cm.Data).To(Equal(map[string]string{"mode": "both"}))
+			}, 3*time.Second, defaultPollInterval).Should(Succeed())
+			expectConfigMapData(tenantBNamespaces[1], name, map[string]string{"mode": "both"})
+			Eventually(func() error {
+				cm := &corev1.ConfigMap{}
+				if err := ownerB.Get(ctx, keyB, cm); err != nil {
+					return err
+				}
+				controllerutil.RemoveFinalizer(cm, finalizer)
+
+				return ownerB.Update(ctx, cm)
+			}, defaultTimeoutInterval, defaultPollInterval).Should(Succeed())
 		})
 	})
 
