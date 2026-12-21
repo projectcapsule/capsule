@@ -23,10 +23,18 @@ import (
 // an already deleting object. All resource data and other metadata stay unchanged,
 // including ownership and resourceVersion. Returning nil continues later guards.
 func isControllerFinalizerRemoval(req admission.Request) bool {
+	return strings.HasPrefix(req.UserInfo.Username, serviceaccount.ServiceAccountUsernamePrefix) &&
+		users.IsControllerServiceAccount(req.UserInfo.Username) &&
+		(req.Kind.Group != "" || req.Kind.Kind != "Pod") &&
+		IsFinalizerRemoval(req)
+}
+
+// IsFinalizerRemoval reports whether an UPDATE of an already deleting object only
+// removes existing finalizers, as an ordered subset that retains Capsule's own
+// lifecycle finalizers. All resource data and other metadata stay unchanged,
+// including ownership and resourceVersion. The requesting identity is not checked.
+func IsFinalizerRemoval(req admission.Request) bool {
 	if req.Operation != admissionv1.Update || req.SubResource != "" ||
-		!strings.HasPrefix(req.UserInfo.Username, serviceaccount.ServiceAccountUsernamePrefix) ||
-		!users.IsControllerServiceAccount(req.UserInfo.Username) ||
-		(req.Kind.Group == "" && req.Kind.Kind == "Pod") ||
 		!bytes.Contains(req.OldObject.Raw, []byte(`"deletionTimestamp"`)) {
 		return false
 	}
