@@ -349,6 +349,41 @@ func withStatusOwner(kind rbac.OwnerKind, name string) tenantOption {
 	}
 }
 
+func TestGetTenantByLabels(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	tnt := tenantObject("tenant-a", withUID("tenant-uid"))
+	cl := tenantFakeClient(t, tnt)
+
+	for _, tc := range []struct {
+		name    string
+		labels  map[string]string
+		want    string
+		wantErr bool
+	}{
+		{name: "no labels"},
+		{name: "legacy label", labels: map[string]string{meta.TenantLabel: "tenant-a"}, want: "tenant-a"},
+		{name: "new label", labels: map[string]string{meta.NewTenantLabel: "tenant-a"}, want: "tenant-a"},
+		{name: "matching dual labels", labels: map[string]string{meta.TenantLabel: "tenant-a", meta.NewTenantLabel: "tenant-a"}, want: "tenant-a"},
+		{name: "conflicting labels", labels: map[string]string{meta.TenantLabel: "tenant-a", meta.NewTenantLabel: "tenant-b"}, wantErr: true},
+		{name: "empty legacy label", labels: map[string]string{meta.TenantLabel: ""}, wantErr: true},
+		{name: "empty new label", labels: map[string]string{meta.NewTenantLabel: ""}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := tenant.GetTenantByLabels(ctx, cl, &corev1.Namespace{Name: "ns", Labels: tc.labels})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("GetTenantByLabels() error = %v, wantErr %t", err, tc.wantErr)
+			}
+			if (got == nil && tc.want != "") || (got != nil && got.Name != tc.want) {
+				t.Fatalf("GetTenantByLabels() = %#v, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func tenantOwnerReference(name string, uid types.UID) metav1.OwnerReference {
 	return metav1.OwnerReference{
 		APIVersion: capsulev1beta2.GroupVersion.String(),

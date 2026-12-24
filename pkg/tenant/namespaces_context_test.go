@@ -129,6 +129,20 @@ func TestResolveNamespaceTenant(t *testing.T) {
 				OwnerReferences: []metav1.OwnerReference{tenantOwnerReference("tenant-a", types.UID("tenant-uid"))}},
 			want: "does not match owner reference",
 		},
+		{
+			name: "conflicting tenant labels",
+			ns: &corev1.Namespace{
+				Labels:          map[string]string{meta.TenantLabel: "tenant-a", meta.NewTenantLabel: "other"},
+				OwnerReferences: []metav1.OwnerReference{tenantOwnerReference("tenant-a", types.UID("tenant-uid"))}},
+			want: "conflicting namespace tenant labels",
+		},
+		{
+			name: "explicit empty tenant label",
+			ns: &corev1.Namespace{
+				Labels:          map[string]string{meta.TenantLabel: "tenant-a", meta.NewTenantLabel: ""},
+				OwnerReferences: []metav1.OwnerReference{tenantOwnerReference("tenant-a", types.UID("tenant-uid"))}},
+			want: "must not be empty",
+		},
 	}
 
 	for _, tt := range tests {
@@ -137,6 +151,28 @@ func TestResolveNamespaceTenant(t *testing.T) {
 			t.Fatalf("%s error = %v, want substring %q", tt.name, err, tt.want)
 		}
 	}
+
+	for name, labels := range map[string]map[string]string{
+		"new label only": {meta.NewTenantLabel: "tenant-a"},
+		"both labels":    {meta.TenantLabel: "tenant-a", meta.NewTenantLabel: "tenant-a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ns := &corev1.Namespace{
+				Name:   "tenant-a-ns",
+				Labels: labels,
+				OwnerReferences: []metav1.OwnerReference{
+					tenantOwnerReference("tenant-a", types.UID("tenant-uid")),
+				},
+			}
+			got, err := tenant.ResolveNamespaceTenant(ctx, cl, ns)
+			if err != nil {
+				t.Fatalf("ResolveNamespaceTenant(%s) unexpected error: %v", name, err)
+			}
+			if got == nil || got.Name != "tenant-a" {
+				t.Fatalf("ResolveNamespaceTenant(%s) = %#v, want tenant-a", name, got)
+			}
+		})
+	}
 }
 
 func TestCollectTenantNamespaceByLabel(t *testing.T) {
@@ -144,9 +180,16 @@ func TestCollectTenantNamespaceByLabel(t *testing.T) {
 
 	ctx := context.Background()
 	cl := tenantFakeClient(t,
-		&corev1.Namespace{Name: "a", Labels: map[string]string{meta.TenantLabel: "tenant-a", "env": "prod"}},
-		&corev1.Namespace{Name: "b", Labels: map[string]string{meta.TenantLabel: "tenant-a", "env": "dev"}},
-		&corev1.Namespace{Name: "c", Labels: map[string]string{meta.TenantLabel: "tenant-b", "env": "prod"}},
+		&corev1.Namespace{Name: "a", UID: "uid-a", Labels: map[string]string{meta.TenantLabel: "tenant-a", "env": "prod"}},
+		&corev1.Namespace{Name: "a-new", UID: "uid-a-new", Labels: map[string]string{meta.NewTenantLabel: "tenant-a", "env": "prod"}},
+		&corev1.Namespace{Name: "a-both", UID: "uid-a-both", Labels: map[string]string{meta.TenantLabel: "tenant-a", meta.NewTenantLabel: "tenant-a", "env": "prod"}},
+		&corev1.Namespace{Name: "a-conflict-legacy", UID: "uid-a-conflict-legacy", Labels: map[string]string{meta.TenantLabel: "tenant-a", meta.NewTenantLabel: "tenant-b", "env": "prod"}},
+		&corev1.Namespace{Name: "a-conflict-new", UID: "uid-a-conflict-new", Labels: map[string]string{meta.TenantLabel: "tenant-b", meta.NewTenantLabel: "tenant-a", "env": "prod"}},
+		&corev1.Namespace{Name: "a-empty-new", UID: "uid-a-empty-new", Labels: map[string]string{meta.TenantLabel: "tenant-a", meta.NewTenantLabel: "", "env": "prod"}},
+		&corev1.Namespace{Name: "a-empty-legacy", UID: "uid-a-empty-legacy", Labels: map[string]string{meta.TenantLabel: "", meta.NewTenantLabel: "tenant-a", "env": "prod"}},
+		&corev1.Namespace{Name: "b", UID: "uid-b", Labels: map[string]string{meta.TenantLabel: "tenant-a", "env": "dev"}},
+		&corev1.Namespace{Name: "c", UID: "uid-c", Labels: map[string]string{meta.TenantLabel: "tenant-b", "env": "prod"}},
+		&corev1.Namespace{Name: "c-new", UID: "uid-c-new", Labels: map[string]string{meta.NewTenantLabel: "tenant-b", "env": "prod"}},
 	)
 
 	namespaces, err := tenant.CollectTenantNamespaceByLabel(ctx, cl, *tenantObject("tenant-a"), &metav1.LabelSelector{
@@ -155,8 +198,18 @@ func TestCollectTenantNamespaceByLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectTenantNamespaceByLabel() unexpected error: %v", err)
 	}
-	if names := collectedNamespaceNames(namespaces); !reflect.DeepEqual(names, []string{"a"}) {
-		t.Fatalf("CollectTenantNamespaceByLabel() = %#v, want namespace a", names)
+	if names := collectedNamespaceNames(namespaces); !reflect.DeepEqual(names, []string{"a", "a-both", "a-new"}) {
+		t.Fatalf("CollectTenantNamespaceByLabel(tenant-a) = %#v, want [a a-both a-new]", names)
+	}
+
+	namespacesB, err := tenant.CollectTenantNamespaceByLabel(ctx, cl, *tenantObject("tenant-b"), &metav1.LabelSelector{
+		MatchLabels: map[string]string{"env": "prod"},
+	})
+	if err != nil {
+		t.Fatalf("CollectTenantNamespaceByLabel(tenant-b) unexpected error: %v", err)
+	}
+	if names := collectedNamespaceNames(namespacesB); !reflect.DeepEqual(names, []string{"c", "c-new"}) {
+		t.Fatalf("CollectTenantNamespaceByLabel(tenant-b) = %#v, want [c c-new]", names)
 	}
 }
 

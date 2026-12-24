@@ -63,8 +63,9 @@ var _ = Describe("creating several Namespaces for a Tenant", Ordered, Label("nam
 
 			Eventually(func() (ok bool) {
 				Expect(k8sClient.Get(context.TODO(), types.NamespacedName{Name: ns.GetName()}, ns)).Should(Succeed())
-				ok, _ = HaveKeyWithValue(meta.TenantLabel, tnt.Name).Match(ns.Labels)
-				return
+				legacyOK, _ := HaveKeyWithValue(meta.TenantLabel, tnt.Name).Match(ns.Labels)
+				newOK, _ := HaveKeyWithValue(meta.NewTenantLabel, tnt.Name).Match(ns.Labels)
+				return legacyOK && newOK
 			}, defaultTimeoutInterval, defaultPollInterval).Should(BeTrue())
 		}
 	})

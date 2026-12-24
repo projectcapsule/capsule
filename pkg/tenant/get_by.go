@@ -16,7 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
-	"github.com/projectcapsule/capsule/pkg/api/meta"
 	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
 	"github.com/projectcapsule/capsule/pkg/users"
 )
@@ -263,7 +262,12 @@ func GetTenantByLabels(
 	c client.Reader,
 	ns *corev1.Namespace,
 ) (*capsulev1beta2.Tenant, error) {
-	if label, ok := ns.Labels[meta.TenantLabel]; ok {
+	label, err := TenantLabelValue(ns)
+	if err != nil {
+		return nil, err
+	}
+
+	if label != "" {
 		tnt := &capsulev1beta2.Tenant{}
 		if err := c.Get(ctx, types.NamespacedName{Name: label}, tnt); err != nil {
 			return nil, err

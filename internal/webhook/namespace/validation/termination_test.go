@@ -103,6 +103,8 @@ func TestNamespaceTerminationPreservesGuards(t *testing.T) {
 		reason string
 	}{
 		{name: "tenant label", change: func(_, ns *corev1.Namespace) { ns.Labels[meta.TenantLabel] = "tenant-1" }, reason: "ownership can not change"},
+		{name: "new tenant label", change: func(_, ns *corev1.Namespace) { ns.Labels[meta.NewTenantLabel] = "tenant-1" }, reason: "ownership can not change"},
+		{name: "empty new tenant label", change: func(_, ns *corev1.Namespace) { ns.Labels[meta.NewTenantLabel] = "" }, reason: "ownership can not change"},
 		{name: "tenant UID", change: func(_, ns *corev1.Namespace) { ns.OwnerReferences[0].UID = "replacement-uid" }, reason: "ownership can not change"},
 		{name: "labels", change: func(_, ns *corev1.Namespace) { ns.Labels["profile"] = "other" }, reason: "not found"},
 		{name: "annotations", change: func(_, ns *corev1.Namespace) { ns.Annotations["example.com/key-0"] = "changed" }, reason: "not found"},

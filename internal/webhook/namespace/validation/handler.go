@@ -358,7 +358,7 @@ func namespaceLifecycleOnlyUpdate(req admission.Request, oldNs, newNs *corev1.Na
 }
 
 func namespaceTenantAssignmentChanged(oldNs, newNs *corev1.Namespace) bool {
-	if tenant.TenanLabelValue(oldNs) != tenant.TenanLabelValue(newNs) {
+	if !tenant.TenantLabelsEqual(oldNs.GetLabels(), newNs.GetLabels()) {
 		return true
 	}
 

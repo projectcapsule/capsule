@@ -84,7 +84,7 @@ func cleanupOwnedNamespace(tnt *capsulev1beta2.Tenant, name string, terminating 
 }
 
 func TestNamespaceCleanupControllerScopeAndLifecycle(t *testing.T) {
-	for _, mode := range []string{"active", "unowned", "recreated-tenant", "missing-tenant", "missing-label", "mismatched-label", "empty-owner-uid", "empty-owner-name", "empty-namespace-uid", "multiple-owners", "foreign-group", "legacy-reference", "missing-namespace", "grace", "pods", "orphan-pods", "cleanup", "failure"} {
+	for _, mode := range []string{"active", "unowned", "recreated-tenant", "missing-tenant", "missing-label", "mismatched-label", "new-label-only", "dual-label", "conflicting-labels", "empty-legacy-label", "empty-new-label", "empty-owner-uid", "empty-owner-name", "empty-namespace-uid", "multiple-owners", "foreign-group", "legacy-reference", "missing-namespace", "grace", "pods", "orphan-pods", "cleanup", "failure"} {
 		t.Run(mode, func(t *testing.T) {
 			tnt := &capsulev1beta2.Tenant{Name: "tenant-a", UID: "tenant-a-uid"}
 			ns := cleanupOwnedNamespace(tnt, "cleanup", true)
@@ -104,6 +104,16 @@ func TestNamespaceCleanupControllerScopeAndLifecycle(t *testing.T) {
 				ns.Labels = nil
 			case "mismatched-label":
 				ns.Labels[meta.TenantLabel] = "tenant-b"
+			case "new-label-only":
+				ns.Labels = map[string]string{meta.NewTenantLabel: tnt.Name}
+			case "dual-label":
+				ns.Labels = map[string]string{meta.TenantLabel: tnt.Name, meta.NewTenantLabel: tnt.Name}
+			case "conflicting-labels":
+				ns.Labels = map[string]string{meta.TenantLabel: tnt.Name, meta.NewTenantLabel: "tenant-b"}
+			case "empty-legacy-label":
+				ns.Labels = map[string]string{meta.TenantLabel: "", meta.NewTenantLabel: tnt.Name}
+			case "empty-new-label":
+				ns.Labels = map[string]string{meta.TenantLabel: tnt.Name, meta.NewTenantLabel: ""}
 			case "empty-owner-uid":
 				ns.OwnerReferences[0].UID = ""
 			case "empty-owner-name":
@@ -130,11 +140,11 @@ func TestNamespaceCleanupControllerScopeAndLifecycle(t *testing.T) {
 			if mode == "failure" {
 				dyn.PrependReactor("list", "configmaps", func(ktesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("API unavailable") })
 			}
-			result, err := manager.reconcileNamespaceCleanup(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: ns.Name}})
+			result, err := manager.reconcileNamespaceCleanup(context.Background(), reconcile.Request{Name: ns.Name})
 			if (err != nil) != (mode == "failure") {
 				t.Fatalf("error=%v", err)
 			}
-			wantWork := mode == "cleanup" || mode == "failure" || mode == "missing-tenant" || mode == "recreated-tenant" || mode == "missing-label" || mode == "legacy-reference"
+			wantWork := mode == "cleanup" || mode == "failure" || mode == "missing-tenant" || mode == "recreated-tenant" || mode == "missing-label" || mode == "legacy-reference" || mode == "new-label-only" || mode == "dual-label"
 			if (len(dyn.Actions()) > 0) != wantWork {
 				t.Fatalf("unexpected cleanup work: %v", dyn.Actions())
 			}
@@ -478,7 +488,7 @@ func TestTenantProvisioningDoesNotWaitForNamespaceCleanup(t *testing.T) {
 	})
 	cleanupDone := make(chan error, 1)
 	go func() {
-		_, err := manager.reconcileNamespaceCleanup(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: old.Name}})
+		_, err := manager.reconcileNamespaceCleanup(ctx, reconcile.Request{Name: old.Name})
 		cleanupDone <- err
 	}()
 	defer func() {
