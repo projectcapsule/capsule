@@ -48,6 +48,18 @@ spec:
   nodeMetadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- with .Values.manager.options.namespaceCleanup }}
+    {{- if or .gracePeriod .retainedFinalizers }}
+  namespaceCleanup:
+      {{- with .gracePeriod }}
+    gracePeriod: {{ . | quote }}
+      {{- end }}
+      {{- with .retainedFinalizers }}
+    retainedFinalizers:
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
   admission:
     serviceName: {{ include "capsule.fullname" . }}-webhook-service
     validating:
