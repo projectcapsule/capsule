@@ -13,7 +13,7 @@ spec:
   chart:
     spec:
       chart: kube-prometheus-stack
-      version: "94.4.2"
+      version: "94.7.1"
       sourceRef:
         kind: HelmRepository
         name: kube-prometheus-stack
