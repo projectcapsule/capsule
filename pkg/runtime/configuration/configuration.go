@@ -20,6 +20,13 @@ const (
 	TenantCRDName = "tenants.capsule.clastix.io"
 	// DefaultNamespaceCleanupGracePeriod applies when spec.namespaceCleanup.gracePeriod is unset.
 	DefaultNamespaceCleanupGracePeriod = 10 * time.Second
+	// DefaultForceFinalizerRemoval applies when spec.namespaceCleanup.forceFinalizerRemoval is unset.
+	DefaultForceFinalizerRemoval = true
+
+	// ForceFinalizerRemovalDefaultWarning announces the upcoming default change.
+	ForceFinalizerRemovalDefaultWarning = "`spec.namespaceCleanup.forceFinalizerRemoval` will default to `false` in a future release, set it explicitly."
+	// RetainedFinalizersIgnoredWarning reports a retained list that does nothing.
+	RetainedFinalizersIgnoredWarning = "`spec.namespaceCleanup.retainedFinalizers` has no effect when `forceFinalizerRemoval` is `false`."
 )
 
 type Configuration interface {
@@ -50,6 +57,7 @@ type Configuration interface {
 	RBAC() *capsulev1beta2.RBACConfiguration
 	CacheInvalidation() metav1.Duration
 	// NamespaceCleanup configures the forced cleanup of terminating Tenant
-	// namespaces; resolve its grace period with NamespaceCleanupGracePeriod.
+	// namespaces; resolve its defaults with NamespaceCleanupGracePeriod and
+	// NamespaceCleanupForcesFinalizerRemoval.
 	NamespaceCleanup() capsulev1beta2.NamespaceCleanupConfiguration
 }

@@ -9,6 +9,8 @@ const (
 	ActionReconciled     string = "Reconciled"
 	ActionDisassociating string = "Disassociating"
 
+	ActionNamespaceCleanup string = "NamespaceCleanup"
+
 	ActionMutated          string = "Mutated"
 	ActionValidationDenied string = "ValidationDenied"
 	ActionRuleAudit        string = "RuleAudit"

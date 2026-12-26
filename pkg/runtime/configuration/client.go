@@ -269,6 +269,33 @@ func NamespaceCleanupGracePeriod(cfg capsulev1beta2.NamespaceCleanupConfiguratio
 	return max(cfg.GracePeriod.Duration, 0)
 }
 
+// NamespaceCleanupForcesFinalizerRemoval resolves the configured switch, falling
+// back to DefaultForceFinalizerRemoval when unset.
+func NamespaceCleanupForcesFinalizerRemoval(cfg capsulev1beta2.NamespaceCleanupConfiguration) bool {
+	if cfg.ForceFinalizerRemoval == nil {
+		return DefaultForceFinalizerRemoval
+	}
+
+	return *cfg.ForceFinalizerRemoval
+}
+
+// NamespaceCleanupWarning returns the warning for administrators about cfg, or an empty string.
+func NamespaceCleanupWarning(cfg capsulev1beta2.NamespaceCleanupConfiguration) string {
+	if len(cfg.RetainedFinalizers) == 0 {
+		return ""
+	}
+
+	if cfg.ForceFinalizerRemoval == nil {
+		return ForceFinalizerRemovalDefaultWarning
+	}
+
+	if !*cfg.ForceFinalizerRemoval {
+		return RetainedFinalizersIgnoredWarning
+	}
+
+	return ""
+}
+
 func (c *capsuleConfiguration) ServiceAccountClientProperties() capsulev1beta2.ServiceAccountClient {
 	return c.retrievalFn().Spec.Impersonation
 }
