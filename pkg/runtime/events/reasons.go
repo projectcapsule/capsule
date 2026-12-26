@@ -11,6 +11,8 @@ const (
 	ReasonOverprovision         string = "Overprovisioned"
 	ReasonCordoning             string = "Cordoned"
 
+	ReasonForcedNamespaceCleanup string = "ForcedNamespaceCleanup"
+
 	// ForbiddenLabelReason used as reason string to deny forbidden labels.
 	ReasonForbiddenLabel string = "ForbiddenLabel"
 	// ForbiddenAnnotationReason used as reason string to deny forbidden annotations.

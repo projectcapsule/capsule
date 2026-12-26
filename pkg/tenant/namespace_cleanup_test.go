@@ -102,7 +102,7 @@ func TestCleanupSkipsObsoleteNamespaces(t *testing.T) {
 			}
 			cache := &cleanupCache{}
 			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{cleanupGVR: "ConfigMapList"})
-			changed, err := tenant.NamespacedCascadingCleanup(ctx, reader, nil, cache, dyn, ns)
+			changed, err := tenant.NamespacedCascadingCleanup(ctx, reader, nil, cache, dyn, ns, true)
 			wantErr := name == "read-error" || name == "cancelled"
 			if (err != nil) != wantErr {
 				t.Fatalf("error=%v", err)
@@ -134,7 +134,7 @@ func TestCleanupRechecksNamespaceAfterList(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-			_, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, cache, dyn, ns)
+			_, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, cache, dyn, ns, true)
 			if (err != nil) != (name == "read-error") {
 				t.Fatalf("error=%v", err)
 			}
@@ -207,7 +207,7 @@ func TestCleanupUsesObjectPreconditionsAndPreservesOtherNamespaces(t *testing.T)
 				}
 				return false, nil, nil
 			})
-			changed, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{cleanupGVR}}, dyn, ns)
+			changed, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{cleanupGVR}}, dyn, ns, true)
 			wantErr := strings.Contains(mode, "conflict") || mode == "no-uid" || mode == "no-version"
 			if (err != nil) != wantErr {
 				t.Fatalf("error=%v", err)
@@ -253,7 +253,7 @@ func TestCleanupErrorsAndPods(t *testing.T) {
 					return true, nil, apierrors.NewForbidden(cleanupGVR.GroupResource(), "", errors.New("not allowed"))
 				})
 			}
-			_, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, cache, dyn, ns)
+			_, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, cache, dyn, ns, true)
 			if (err != nil) != (mode == "discovery" || mode == "forbidden") {
 				t.Fatalf("error=%v", err)
 			}
@@ -275,7 +275,7 @@ func TestCleanupContinuesAfterAnObjectError(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	changed, err := tenant.NamespacedCascadingCleanup(context.Background(), &cleanupReader{current: ns}, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{cleanupGVR}}, dyn, ns)
+	changed, err := tenant.NamespacedCascadingCleanup(context.Background(), &cleanupReader{current: ns}, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{cleanupGVR}}, dyn, ns, true)
 	if !changed || err == nil || !strings.Contains(err.Error(), first.GetName()) {
 		t.Fatalf("changed=%v error=%v", changed, err)
 	}
@@ -288,7 +288,7 @@ func TestCleanupEmptyListsDoNotRequireRepeatedNamespaceReads(t *testing.T) {
 	ns := cleanupNamespace()
 	reader := &cleanupReader{current: ns}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{cleanupGVR: "ConfigMapList"})
-	changed, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{cleanupGVR}}, dyn, ns)
+	changed, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{cleanupGVR}}, dyn, ns, true)
 	if changed || err != nil || reader.calls != 1 {
 		t.Fatalf("changed=%v error=%v namespace GETs=%d", changed, err, reader.calls)
 	}
@@ -343,7 +343,7 @@ func TestCleanupBoundsConcurrencyAndHonorsCancellation(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := tenant.NamespacedCascadingCleanup(ctx, &cleanupReader{current: ns}, nil, cache, dyn, ns)
+		_, err := tenant.NamespacedCascadingCleanup(ctx, &cleanupReader{current: ns}, nil, cache, dyn, ns, true)
 		done <- err
 	}()
 	for i := 0; i < 4; i++ {
@@ -384,7 +384,7 @@ func BenchmarkNamespaceCleanup(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				dyn.ClearActions()
-				if _, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, cache, dyn, ns); err != nil {
+				if _, err := tenant.NamespacedCascadingCleanup(context.Background(), reader, nil, cache, dyn, ns, true); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -446,7 +446,7 @@ func BenchmarkNamespaceCleanupPopulated(b *testing.B) {
 	// retained-mixed-*: every object carries a listed and an unlisted finalizer,
 	// so each is patched down to the listed one. retained-only-64: every object
 	// carries only a listed finalizer, so nothing is patched.
-	for _, mode := range []string{"already-deleting-no-finalizers", "already-deleting-with-finalizers", "needs-delete", "capsule-lifecycle", "addon-lifecycle", "retained-mixed-1", "retained-mixed-64", "retained-only-64"} {
+	for _, mode := range []string{"already-deleting-no-finalizers", "already-deleting-with-finalizers", "needs-delete", "capsule-lifecycle", "addon-lifecycle", "retained-mixed-1", "retained-mixed-64", "retained-only-64", "force-disabled"} {
 		for _, count := range []int{1, 100, 1000} {
 			b.Run(fmt.Sprintf("%s/objects=%d", mode, count), func(b *testing.B) {
 				ns := cleanupNamespace()
@@ -476,7 +476,7 @@ func BenchmarkNamespaceCleanupPopulated(b *testing.B) {
 						stamp := metav1.Now()
 						obj.SetDeletionTimestamp(&stamp)
 					}
-					if mode != "already-deleting-with-finalizers" {
+					if mode != "already-deleting-with-finalizers" && mode != "force-disabled" {
 						obj.SetFinalizers(nil)
 					}
 					if mode == "capsule-lifecycle" || mode == "addon-lifecycle" {
@@ -499,7 +499,7 @@ func BenchmarkNamespaceCleanupPopulated(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					// Responses are immutable snapshots, so every iteration has the same work.
-					changed, err := tenant.NamespacedCascadingCleanup(b.Context(), reader, nil, cache, dyn, ns, retained...)
+					changed, err := tenant.NamespacedCascadingCleanup(b.Context(), reader, nil, cache, dyn, ns, mode != "force-disabled", retained...)
 					if err != nil || changed != (mode == "needs-delete" || mode == "already-deleting-with-finalizers" || mixed) {
 						b.Fatalf("changed=%v err=%v", changed, err)
 					}
@@ -510,8 +510,8 @@ func BenchmarkNamespaceCleanupPopulated(b *testing.B) {
 				if (mode == "already-deleting-with-finalizers" || mixed) && resources.patches != count*b.N {
 					b.Fatal("missing PATCHes")
 				}
-				if mode == "retained-only-64" && resources.patches != 0 {
-					b.Fatal("patched objects holding only retained finalizers")
+				if (mode == "retained-only-64" || mode == "force-disabled") && resources.patches != 0 {
+					b.Fatal("patched objects whose finalizers must be kept")
 				}
 				if resources.gets != 0 {
 					b.Fatal("cleanup performed redundant object GETs")
@@ -599,7 +599,7 @@ func TestCleanupPreservesCapsuleLifecycleFinalizers(t *testing.T) {
 				return false, nil, nil
 			})
 			reader := &cleanupReader{current: ns}
-			changed, err := tenant.NamespacedCascadingCleanup(t.Context(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{gvr}}, dyn, ns)
+			changed, err := tenant.NamespacedCascadingCleanup(t.Context(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{gvr}}, dyn, ns, true)
 			if mode == "added-after-list" {
 				if changed || !apierrors.IsConflict(err) {
 					t.Fatalf("stale snapshot was accepted: changed=%v error=%v", changed, err)
@@ -609,7 +609,7 @@ func TestCleanupPreservesCapsuleLifecycleFinalizers(t *testing.T) {
 					t.Fatalf("stale patch changed finalizers: %v, %v", current, getErr)
 				}
 				patches = 0
-				changed, err = tenant.NamespacedCascadingCleanup(t.Context(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{gvr}}, dyn, ns)
+				changed, err = tenant.NamespacedCascadingCleanup(t.Context(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{gvr}}, dyn, ns, true)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -660,7 +660,7 @@ func TestCleanupKeepsConfiguredRetainedFinalizers(t *testing.T) {
 			obj.SetDeletionTimestamp(ns.DeletionTimestamp)
 			obj.SetFinalizers(tt.finalizers)
 			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{tt.gvr: tt.kind + "List"}, obj)
-			if _, err := tenant.NamespacedCascadingCleanup(t.Context(), &cleanupReader{current: ns}, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{tt.gvr}}, dyn, ns, tt.configured...); err != nil {
+			if _, err := tenant.NamespacedCascadingCleanup(t.Context(), &cleanupReader{current: ns}, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{tt.gvr}}, dyn, ns, true, tt.configured...); err != nil {
 				t.Fatal(err)
 			}
 			current, err := dyn.Tracker().Get(tt.gvr, ns.Name, obj.GetName())
@@ -671,6 +671,24 @@ func TestCleanupKeepsConfiguredRetainedFinalizers(t *testing.T) {
 				t.Fatalf("finalizers=%v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCleanupKeepsFinalizersWhenForcedRemovalIsDisabled(t *testing.T) {
+	ns := cleanupNamespace()
+	active, terminating := cleanupObject(ns.Name, "active"), cleanupObject(ns.Name, "terminating")
+	terminating.SetDeletionTimestamp(ns.DeletionTimestamp)
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{cleanupGVR: "ConfigMapList"}, active, terminating)
+	changed, err := tenant.NamespacedCascadingCleanup(t.Context(), &cleanupReader{current: ns}, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{cleanupGVR}}, dyn, ns, false)
+	if err != nil || !changed {
+		t.Fatalf("changed=%v error=%v", changed, err)
+	}
+	var verbs []string
+	for _, action := range dyn.Actions() {
+		verbs = append(verbs, action.GetVerb())
+	}
+	if !slices.Equal(verbs, []string{"list", "delete"}) {
+		t.Fatalf("actions=%v, want one delete and no finalizer patch", verbs)
 	}
 }
 
@@ -699,7 +717,7 @@ func TestCleanupChecksNamespaceOnlyForWrites(t *testing.T) {
 				obj.SetFinalizers([]string{meta.ControllerFinalizer})
 			}
 			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: obj.GetKind() + "List"}, obj)
-			_, err := tenant.NamespacedCascadingCleanup(t.Context(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{gvr}}, dyn, ns)
+			_, err := tenant.NamespacedCascadingCleanup(t.Context(), reader, nil, &cleanupCache{gvrs: []schema.GroupVersionResource{gvr}}, dyn, ns, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -771,7 +789,7 @@ func TestCleanupUsesRecentNativeContentReportsWithFullScanFallback(t *testing.T)
 			widget.SetFinalizers(nil)
 			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{cleanupGVR: "ConfigMapList", widgetGVR: "WidgetList"}, widget)
 			cache := &cleanupCache{gvrs: []schema.GroupVersionResource{cleanupGVR, widgetGVR}}
-			_, err := tenant.NamespacedCascadingCleanup(t.Context(), &cleanupReader{current: ns}, nil, cache, dyn, ns)
+			_, err := tenant.NamespacedCascadingCleanup(t.Context(), &cleanupReader{current: ns}, nil, cache, dyn, ns, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -802,7 +820,7 @@ func TestCleanupUsesRecentNativeContentReportsWithFullScanFallback(t *testing.T)
 				// A stale or incomplete report can delay work, but cannot abandon
 				// it: once the hint expires, even unchanged status scans all APIs.
 				ns.Status.Conditions[3].LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Minute))
-				if _, err := tenant.NamespacedCascadingCleanup(t.Context(), &cleanupReader{current: ns}, nil, cache, dyn, ns); err != nil {
+				if _, err := tenant.NamespacedCascadingCleanup(t.Context(), &cleanupReader{current: ns}, nil, cache, dyn, ns, true); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := dyn.Tracker().Get(widgetGVR, ns.Name, widget.GetName()); !apierrors.IsNotFound(err) {
@@ -837,7 +855,7 @@ func BenchmarkNamespaceCleanupContentReports(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					dyn.ClearActions()
-					if changed, err := tenant.NamespacedCascadingCleanup(b.Context(), &cleanupReader{current: ns}, nil, cache, dyn, ns); err != nil || changed {
+					if changed, err := tenant.NamespacedCascadingCleanup(b.Context(), &cleanupReader{current: ns}, nil, cache, dyn, ns, true); err != nil || changed {
 						b.Fatalf("changed=%v error=%v", changed, err)
 					}
 					for _, action := range dyn.Actions() {

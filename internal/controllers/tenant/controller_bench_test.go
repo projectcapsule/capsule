@@ -90,7 +90,7 @@ func BenchmarkControllerNamespaceProvisioning(b *testing.B) {
 }
 
 func BenchmarkControllerTenant(b *testing.B) {
-	for _, kind := range []string{"tenant", "resource-quotas", "namespace-cleanup", "namespace-cleanup-missing-tenant", "namespace-cleanup-recreated-tenant", "namespace-cleanup-grace", "namespace-cleanup-retained"} {
+	for _, kind := range []string{"tenant", "resource-quotas", "namespace-cleanup", "namespace-cleanup-missing-tenant", "namespace-cleanup-recreated-tenant", "namespace-cleanup-grace", "namespace-cleanup-retained", "namespace-cleanup-force-disabled"} {
 		for _, count := range []int{1, 32} {
 			b.Run(fmt.Sprintf("%s/namespaces=%d", kind, count), func(b *testing.B) {
 				tnt := &capsulev1beta2.Tenant{
@@ -139,6 +139,8 @@ func BenchmarkControllerTenant(b *testing.B) {
 						cfg.Spec.NamespaceCleanup.GracePeriod = &metav1.Duration{Duration: 2 * time.Hour}
 					case "namespace-cleanup-retained":
 						cfg.Spec.NamespaceCleanup.RetainedFinalizers = benchmarkRetainedFinalizers(64)
+					case "namespace-cleanup-force-disabled":
+						cfg.Spec.NamespaceCleanup.ForceFinalizerRemoval = new(false)
 					}
 					objects = append(objects, cfg)
 				}
@@ -212,7 +214,7 @@ func BenchmarkControllerTenant(b *testing.B) {
 					if len(quotas.Items) != count {
 						b.Fatalf("got %d quotas, want %d", len(quotas.Items), count)
 					}
-				case "namespace-cleanup", "namespace-cleanup-missing-tenant", "namespace-cleanup-recreated-tenant", "namespace-cleanup-retained":
+				case "namespace-cleanup", "namespace-cleanup-missing-tenant", "namespace-cleanup-recreated-tenant", "namespace-cleanup-retained", "namespace-cleanup-force-disabled":
 					if len(dyn.Actions()) == 0 {
 						b.Fatal("cleanup did not scan resources")
 					}

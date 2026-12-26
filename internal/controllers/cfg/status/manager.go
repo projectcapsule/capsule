@@ -176,6 +176,10 @@ func (r *Manager) Reconcile(ctx context.Context, request reconcile.Request) (res
 		return res, err
 	}
 
+	if warning := configuration.NamespaceCleanupWarning(instance.Spec.NamespaceCleanup); warning != "" {
+		log.Info(warning)
+	}
+
 	defer func() {
 		if uerr := r.updateConfigStatus(ctx, instance, didRefreshTenants, err); uerr != nil {
 			err = fmt.Errorf("cannot update config status: %w", uerr)

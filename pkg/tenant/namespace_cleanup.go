@@ -38,9 +38,10 @@ const namespaceCleanupHintLifetime = 30 * time.Second
 // is checked immediately before destructive writes; object preconditions protect
 // replacements between those checks and the writes themselves.
 //
+// Without forceFinalizerRemoval, objects are deleted but keep their finalizers.
 // retainedFinalizers are never removed, on any resource, so their controllers
 // can complete. Capsule's own finalizers are always retained on Capsule's resources.
-func NamespacedCascadingCleanup(ctx context.Context, reader client.Reader, disco discovery.DiscoveryInterface, resourceCache NamespacedResourceCache, dyn dynamic.Interface, ns *corev1.Namespace, retainedFinalizers ...string) (bool, error) {
+func NamespacedCascadingCleanup(ctx context.Context, reader client.Reader, disco discovery.DiscoveryInterface, resourceCache NamespacedResourceCache, dyn dynamic.Interface, ns *corev1.Namespace, forceFinalizerRemoval bool, retainedFinalizers ...string) (bool, error) {
 	if ns == nil || ns.UID == "" || ns.DeletionTimestamp == nil {
 		return false, nil
 	}
@@ -111,7 +112,7 @@ func NamespacedCascadingCleanup(ctx context.Context, reader client.Reader, disco
 				return err
 			}
 
-			cleaned, err := cleanupResourceType(groupCtx, dyn, gvr, ns.Name, check, retained.forGroup(gvr.Group))
+			cleaned, err := cleanupResourceType(groupCtx, dyn, gvr, ns.Name, check, forceFinalizerRemoval, retained.forGroup(gvr.Group))
 			if errors.Is(err, errCleanupNamespaceChanged) {
 				return err
 			}
@@ -253,7 +254,7 @@ func (r cleanupRetainedFinalizers) forGroup(group string) map[string]struct{} {
 	return r.anyGroup
 }
 
-func cleanupResourceType(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, namespace string, check func(context.Context) error, retainedFinalizers map[string]struct{}) (bool, error) {
+func cleanupResourceType(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, namespace string, check func(context.Context) error, forceFinalizerRemoval bool, retainedFinalizers map[string]struct{}) (bool, error) {
 	resources := dyn.Resource(gvr).Namespace(namespace)
 
 	list, err := resources.List(ctx, metav1.ListOptions{})
@@ -274,7 +275,7 @@ func cleanupResourceType(ctx context.Context, dyn dynamic.Interface, gvr schema.
 	var errs []error
 
 	for i := range list.Items {
-		changed, err := cleanupNamespacedObject(ctx, resources, &list.Items[i], check, retainedFinalizers)
+		changed, err := cleanupNamespacedObject(ctx, resources, &list.Items[i], check, forceFinalizerRemoval, retainedFinalizers)
 		cleaned = cleaned || changed
 
 		if err != nil {
@@ -289,7 +290,7 @@ func cleanupResourceType(ctx context.Context, dyn dynamic.Interface, gvr schema.
 	return cleaned, errors.Join(errs...)
 }
 
-func cleanupNamespacedObject(ctx context.Context, resources dynamic.ResourceInterface, obj *unstructured.Unstructured, check func(context.Context) error, retainedFinalizers map[string]struct{}) (bool, error) {
+func cleanupNamespacedObject(ctx context.Context, resources dynamic.ResourceInterface, obj *unstructured.Unstructured, check func(context.Context) error, forceFinalizerRemoval bool, retainedFinalizers map[string]struct{}) (bool, error) {
 	uid := obj.GetUID()
 	if uid == "" {
 		return false, fmt.Errorf("refusing cleanup of %q without UID", obj.GetName())
@@ -313,6 +314,10 @@ func cleanupNamespacedObject(ctx context.Context, resources dynamic.ResourceInte
 		}
 
 		changed = true
+	}
+
+	if !forceFinalizerRemoval {
+		return changed, nil
 	}
 
 	if _, removable := meta.FilterFinalizers(obj.GetFinalizers(), retainedFinalizers); !removable {

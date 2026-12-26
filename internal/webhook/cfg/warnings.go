@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
+	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
 	"github.com/projectcapsule/capsule/pkg/runtime/events"
 	"github.com/projectcapsule/capsule/pkg/runtime/handlers"
 )
@@ -75,6 +76,10 @@ func (h *warningHandler) handle(config *capsulev1beta2.CapsuleConfiguration, req
 		response.Warnings = append(response.Warnings,
 			"The field `userNames` is deprecated and will be removed in a future release. Please migrate to the `users` field. See: https://projectcapsule.dev/docs/operating/setup/configuration/#users.",
 		)
+	}
+
+	if warning := configuration.NamespaceCleanupWarning(config.Spec.NamespaceCleanup); warning != "" {
+		response.Warnings = append(response.Warnings, warning)
 	}
 
 	return response
