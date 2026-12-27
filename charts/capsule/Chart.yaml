@@ -86,3 +86,5 @@ annotations:
       description: added hostUsers workload mutation and clarified mutation actions and diagnostics
     - kind: added
       description: added revisionHistoryLimit for the core and replication controller Deployments
+    - kind: fixed
+      description: renamed the misspelled crds.annnotations value to crds.annotations, the name the CRD template reads

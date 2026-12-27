@@ -64,7 +64,7 @@
         "crds": {
             "type": "object",
             "properties": {
-                "annnotations": {
+                "annotations": {
                     "description": "Extra Annotations for CRDs",
                     "type": "object"
                 },

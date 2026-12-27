@@ -93,7 +93,7 @@ crds:
   # -- Extra Labels for CRDs
   labels: {}
   # -- Extra Annotations for CRDs
-  annnotations: {}
+  annotations: {}
   # -- Render CRDS inline (in this case use --skip-crds when installing the chart and create the capsuleconfiguration independently)
   inline: false
   # -- Only install the CRDs, no other primitives
