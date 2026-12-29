@@ -42,7 +42,7 @@ vars:
   SNAPSHOTTER_LOOKUP: kubernetes-csi/external-snapshotter
   GRAFANA_VERSION: v5.26.0
   GRAFANA_LOOKUP: grafana/grafana-operator
-  PROMETHEUS_VERSION: v0.95.2
+  PROMETHEUS_VERSION: v0.96.0
   PROMETHEUS_LOOKUP: prometheus-operator/prometheus-operator
   FLUX_SETUP_TARGET: '{{.FLUX_SETUP_TARGET | default "dev-setup-fluxcd"}}'
   HELM_RELEASES_WAIT_TIMEOUT_SECONDS: '{{.HELM_RELEASES_WAIT_TIMEOUT_SECONDS | default "900"}}'
