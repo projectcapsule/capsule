@@ -334,6 +334,60 @@ func TestNamespaceCleanupRetainedFinalizers(t *testing.T) {
 	}
 }
 
+func TestNamespaceCleanupForcesFinalizerRemoval(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name  string
+		force *bool
+		want  bool
+	}{
+		{name: "unset keeps the default", want: configuration.DefaultForceFinalizerRemoval},
+		{name: "explicitly enabled", force: new(true), want: true},
+		{name: "explicitly disabled", force: new(false), want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			stored := &capsulev1beta2.CapsuleConfiguration{Name: "capsule", Spec: capsulev1beta2.CapsuleConfigurationSpec{
+				NamespaceCleanup: capsulev1beta2.NamespaceCleanupConfiguration{ForceFinalizerRemoval: tt.force},
+			}}
+			cl := configurationFakeClient(t, stored)
+			cfg := configuration.NewCapsuleConfiguration(context.Background(), cl, cl, &rest.Config{}, "capsule")
+
+			if got := configuration.NamespaceCleanupForcesFinalizerRemoval(cfg.NamespaceCleanup()); got != tt.want {
+				t.Fatalf("NamespaceCleanupForcesFinalizerRemoval() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNamespaceCleanupWarning(t *testing.T) {
+	t.Parallel()
+
+	retained := []string{"cluster.cluster.x-k8s.io"}
+
+	for _, tt := range []struct {
+		name    string
+		cleanup capsulev1beta2.NamespaceCleanupConfiguration
+		want    string
+	}{
+		{name: "nothing configured"},
+		{name: "only the switch disabled", cleanup: capsulev1beta2.NamespaceCleanupConfiguration{ForceFinalizerRemoval: new(false)}},
+		{name: "retained finalizers with the switch enabled", cleanup: capsulev1beta2.NamespaceCleanupConfiguration{ForceFinalizerRemoval: new(true), RetainedFinalizers: retained}},
+		{name: "retained finalizers relying on the default", cleanup: capsulev1beta2.NamespaceCleanupConfiguration{RetainedFinalizers: retained}, want: configuration.ForceFinalizerRemovalDefaultWarning},
+		{name: "retained finalizers with the switch disabled", cleanup: capsulev1beta2.NamespaceCleanupConfiguration{ForceFinalizerRemoval: new(false), RetainedFinalizers: retained}, want: configuration.RetainedFinalizersIgnoredWarning},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := configuration.NamespaceCleanupWarning(tt.cleanup); got != tt.want {
+				t.Fatalf("NamespaceCleanupWarning() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestProtectedNamespaceRegexpErrors(t *testing.T) {
 	t.Parallel()
 

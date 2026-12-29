@@ -92,19 +92,30 @@ type RBACConfiguration struct {
 }
 
 type NamespaceCleanupConfiguration struct {
+	// Whether the cleanup removes the finalizers of the objects remaining in a
+	// terminating Tenant namespace. When false, Capsule still deletes the objects
+	// but leaves their finalizers to the controllers owning them, so resources
+	// outside the namespace are not leaked. A finalizer that is never removed,
+	// including one a tenant added to its own object, then holds the namespace,
+	// and the Tenant, in deletion. Defaults to true when unset; the default will
+	// change to false in a future release.
+	// +optional
+	ForceFinalizerRemoval *bool `json:"forceFinalizerRemoval,omitempty"`
 	// Time a terminating Tenant namespace is left to the controllers owning its
 	// remaining objects, measured from the namespace deletionTimestamp. Once it
-	// elapses and no Pods are left, Capsule deletes the remaining objects and
-	// removes their finalizers, except the retained ones. Finalizers often release
-	// resources outside the namespace, such as Cluster API infrastructure providers
-	// powering off and releasing bare-metal hosts, and can need longer than the
-	// default. When unset, the cleanup starts 10 seconds after the namespace deletion.
+	// elapses and no Pods are left, Capsule deletes the remaining objects and, with
+	// forceFinalizerRemoval, removes their finalizers, except the retained ones.
+	// Finalizers often release resources outside the namespace, such as Cluster API
+	// infrastructure providers powering off and releasing bare-metal hosts, and can
+	// need longer than the default. When unset, the cleanup starts 10 seconds after
+	// the namespace deletion.
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="gracePeriod must not be negative"
 	// +optional
 	GracePeriod *metav1.Duration `json:"gracePeriod,omitempty"`
 	// Finalizers the cleanup never removes, on any resource, so the controllers
 	// owning them can complete however long they take. Capsule's own finalizers
-	// are always retained on Capsule's resources and need not be listed.
+	// are always retained on Capsule's resources and need not be listed. The list
+	// has no effect when forceFinalizerRemoval is false.
 	// A tenant can add a listed finalizer to its own objects, holding its
 	// namespace, and the Tenant, in deletion until the finalizer is removed: list
 	// only finalizers whose controllers can be trusted to remove them.

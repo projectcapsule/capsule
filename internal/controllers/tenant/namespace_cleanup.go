@@ -19,6 +19,7 @@ import (
 	capsulev1beta2 "github.com/projectcapsule/capsule/api/v1beta2"
 	"github.com/projectcapsule/capsule/internal/controllers/utils"
 	"github.com/projectcapsule/capsule/pkg/runtime/configuration"
+	"github.com/projectcapsule/capsule/pkg/runtime/events"
 	"github.com/projectcapsule/capsule/pkg/tenant"
 )
 
@@ -100,8 +101,13 @@ func (r *Manager) reconcileNamespaceCleanup(ctx context.Context, request reconci
 		return reconcile.Result{RequeueAfter: namespaceCleanupRetryPeriod}, nil
 	}
 
+	forceRemoval := configuration.NamespaceCleanupForcesFinalizerRemoval(cleanup)
+
 	err = r.runPhase(ctrl.LoggerFrom(ctx), "namespace_cleanup", func() error {
-		_, cleanupErr := tenant.NamespacedCascadingCleanup(ctx, reader, r.DiscoveryClient, &r.discoveryCache, r.DynamicClient, ns, cleanup.RetainedFinalizers...)
+		cleaned, cleanupErr := tenant.NamespacedCascadingCleanup(ctx, reader, r.DiscoveryClient, &r.discoveryCache, r.DynamicClient, ns, forceRemoval, cleanup.RetainedFinalizers...)
+		if cleaned && forceRemoval {
+			r.Recorder.Eventf(ns, nil, corev1.EventTypeWarning, events.ReasonForcedNamespaceCleanup, events.ActionNamespaceCleanup, "Force removed remaining objects and their non-retained finalizers")
+		}
 
 		return cleanupErr
 	})
