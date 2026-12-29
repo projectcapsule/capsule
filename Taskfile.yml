@@ -282,7 +282,7 @@ tasks:
     env:
       GOBIN: '{{.ROOT_DIR}}/bin/release'
     cmds:
-      - go install github.com/google/ko@v0.19.1
+      - go install github.com/google/ko@v0.19.2
 
   image:export:
     desc: Export the multi-platform OCI image and native SBOMs without publishing.
