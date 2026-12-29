@@ -27,6 +27,8 @@ import (
 	"github.com/projectcapsule/capsule/pkg/users"
 )
 
+const capsuleNamespaceConditionsDenied = "namespace conditions prefixed with " + meta.NamespaceConditionPrefix + " can only be changed by the Capsule controller"
+
 func NamespaceHandler(configuration configuration.Configuration, hndlers ...handlers.TypedHandlerWithTenantUser[*corev1.Namespace]) handlers.Handler {
 	return &handler{
 		cfg:      configuration,
@@ -151,7 +153,7 @@ func (h *handler) OnUpdate(
 			return ad.ErroredResponse(err)
 		}
 
-		if response, stop := validateTerminatingNamespaceUpdate(req, oldNs, ns); stop {
+		if response, stop := validateNamespaceUpdateBeforeReads(req, oldNs, ns); stop {
 			return response
 		}
 
@@ -270,6 +272,45 @@ func validateTerminatingNamespaceUpdate(
 
 	if namespaceTenantAssignmentChanged(oldNs, newNs) {
 		return ad.Deny("namespace tenant ownership can not change during termination"), true
+	}
+
+	return nil, false
+}
+
+// validateNamespaceUpdateBeforeReads runs the update checks that need no API
+// read. They come before the lifecycle shortcut, which lets status and finalize
+// writes through.
+func validateNamespaceUpdateBeforeReads(
+	req admission.Request,
+	oldNs, newNs *corev1.Namespace,
+) (*admission.Response, bool) {
+	if response, stop := validateTerminatingNamespaceUpdate(req, oldNs, newNs); stop {
+		return response, true
+	}
+
+	return validateCapsuleNamespaceConditions(req, oldNs, newNs)
+}
+
+// validateCapsuleNamespaceConditions keeps Capsule's namespace conditions as
+// observed state: only the Capsule controller may add, change or remove them,
+// namespace status RBAC is not enough.
+func validateCapsuleNamespaceConditions(
+	req admission.Request,
+	oldNs, newNs *corev1.Namespace,
+) (*admission.Response, bool) {
+	if meta.CapsuleNamespaceConditionsEqual(oldNs.Status.Conditions, newNs.Status.Conditions) {
+		return nil, false
+	}
+
+	if !users.IsControllerServiceAccount(req.UserInfo.Username) {
+		return ad.Deny(capsuleNamespaceConditionsDenied), true
+	}
+
+	// The controller's report changes no metadata, so the Tenant checks have
+	// nothing to validate, and a namespace that already breaks a metadata rule
+	// must not block it.
+	if req.SubResource == "status" && !namespaceMetadataChanged(oldNs, newNs) {
+		return nil, true
 	}
 
 	return nil, false
