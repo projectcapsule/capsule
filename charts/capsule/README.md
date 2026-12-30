@@ -31,7 +31,7 @@ and [replication documentation](https://projectcapsule.dev/docs/replications/).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| crds.annnotations | object | `{}` | Extra Annotations for CRDs |
+| crds.annotations | object | `{}` | Extra Annotations for CRDs |
 | crds.createConfig | bool | `false` | Create additionally CapsuleConfiguration even if CRDs are exclusive |
 | crds.createDiagnostics | bool | `false` | Create Diagnostic Dashboards even if CRDs are exclusive |
 | crds.createRBAC | bool | `false` | Create RBAC and Serviceaccount even if CRDs are exclusive |
