@@ -1023,68 +1023,68 @@
         }
       }
     },
-    "kubectl@1.37.2": {
-      "last_modified": "2026-12-01T11:01:33Z",
-      "resolved": "github:NixOS/nixpkgs/0239e8531fa85b5e6c75eb4bac462c20a9aae230#kubectl",
+    "kubectl@1.37.3": {
+      "last_modified": "2026-12-14T05:45:51Z",
+      "resolved": "github:NixOS/nixpkgs/72a34294124e3cd4456561593ca31c92dfe2faa2#kubectl",
       "source": "devbox-search",
-      "version": "1.37.2",
+      "version": "1.37.3",
       "systems": {
         "aarch64-darwin": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/ydnkpyd3mrpasyqyih2sqpx0yp16d970-kubectl-1.37.2",
+              "path": "/nix/store/g41x5rp8vwl4d3zdmj9i500wdd0kqrjm-kubectl-1.37.3",
               "default": true
             },
             {
               "name": "man",
-              "path": "/nix/store/39d94sxhs5p55b648sxkwan3nirh1017-kubectl-1.37.2-man",
+              "path": "/nix/store/40qrp0q61hqsmr30419a3awdp6dln371-kubectl-1.37.3-man",
               "default": true
             },
             {
               "name": "convert",
-              "path": "/nix/store/mvbkf2wnxrwz0g1hw8jq18q3anghhi6r-kubectl-1.37.2-convert"
+              "path": "/nix/store/4qzksn2pxzrm42r8z2wg0485z6gjksak-kubectl-1.37.3-convert"
             }
           ],
-          "store_path": "/nix/store/ydnkpyd3mrpasyqyih2sqpx0yp16d970-kubectl-1.37.2"
+          "store_path": "/nix/store/g41x5rp8vwl4d3zdmj9i500wdd0kqrjm-kubectl-1.37.3"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/8sd0lvcbm1i2pvn99dc08gn2l80q7ysi-kubectl-1.37.2",
+              "path": "/nix/store/kkjan0d04dk6cw9r1mhj9g9apmmdal9m-kubectl-1.37.3",
               "default": true
             },
             {
               "name": "man",
-              "path": "/nix/store/4lr05rbg10agih66blvhyrdqlrkfhz8k-kubectl-1.37.2-man",
+              "path": "/nix/store/87j35wj4wsms4lw14knvaqsnmpb6hpm3-kubectl-1.37.3-man",
               "default": true
             },
             {
               "name": "convert",
-              "path": "/nix/store/w0p49wh4h8njsi8xxj5yrndhdz5ng2ck-kubectl-1.37.2-convert"
+              "path": "/nix/store/lkygpq4cz50dpaxpvjhgqg0y2czxbgr8-kubectl-1.37.3-convert"
             }
           ],
-          "store_path": "/nix/store/8sd0lvcbm1i2pvn99dc08gn2l80q7ysi-kubectl-1.37.2"
+          "store_path": "/nix/store/kkjan0d04dk6cw9r1mhj9g9apmmdal9m-kubectl-1.37.3"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/7slhwyisavm5zrpvw26swfjgz412x067-kubectl-1.37.2",
+              "path": "/nix/store/j7j0li8axhpnqfmrjfs2w4i4z2h6q7l5-kubectl-1.37.3",
               "default": true
             },
             {
               "name": "man",
-              "path": "/nix/store/sn7x22i7yanfnk6n0hrpwfyraabjnkq9-kubectl-1.37.2-man",
+              "path": "/nix/store/1kzl1m3xynvr91ilz15x3mkvbcdycd28-kubectl-1.37.3-man",
               "default": true
             },
             {
               "name": "convert",
-              "path": "/nix/store/nfvwdk17glkn339wx4sl3wj06s9j4pp0-kubectl-1.37.2-convert"
+              "path": "/nix/store/07yvw9mrsdmdqyh26y0nvan6l46llblv-kubectl-1.37.3-convert"
             }
           ],
-          "store_path": "/nix/store/7slhwyisavm5zrpvw26swfjgz412x067-kubectl-1.37.2"
+          "store_path": "/nix/store/j7j0li8axhpnqfmrjfs2w4i4z2h6q7l5-kubectl-1.37.3"
         }
       }
     },
