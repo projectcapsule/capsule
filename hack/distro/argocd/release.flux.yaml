@@ -13,7 +13,7 @@ spec:
   chart:
     spec:
       chart: argo-cd
-      version: "10.20.4"
+      version: "10.20.12"
       sourceRef:
         kind: HelmRepository
         name: argocd
