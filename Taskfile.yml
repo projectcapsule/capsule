@@ -36,7 +36,7 @@ vars:
   MICROSHIFT_INSTALLER_TAG: '{{.MICROSHIFT_INSTALLER_TAG | default .MICROSHIFT_TAG_4_22}}'
   MICROSHIFT_KUBECONFIG: '{{.MICROSHIFT_KUBECONFIG | default "/var/lib/microshift/resources/kubeadmin/kubeconfig"}}'
   MICROSHIFT_CLIENT_KUBECONFIG: '{{.MICROSHIFT_CLIENT_KUBECONFIG | default (printf "%s/.task/microshift.kubeconfig" .ROOT_DIR)}}'
-  API_GW_VERSION: v1.7.0
+  API_GW_VERSION: v1.7.1
   API_GW_LOOKUP: kubernetes-sigs/gateway-api
   SNAPSHOTTER_VERSION: v8.7.1
   SNAPSHOTTER_LOOKUP: kubernetes-csi/external-snapshotter
